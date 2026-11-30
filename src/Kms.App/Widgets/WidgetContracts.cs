@@ -2,12 +2,16 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.LogicalTree;
 using Kms.App.Apps;
 using Kms.App.Layout;
 using Kms.Core.Apps;
 using Kms.Core.Model;
 using Kms.Core.Text;
 using Kms.Core.Time;
+using Kms.Render.Theming;
+using Kms.Render.Tokens;
 
 namespace Kms.App.Widgets;
 
@@ -73,6 +77,15 @@ public sealed class WidgetDescriptor
 
     public required IReadOnlyList<string> SupportedVariants { get; init; }
 
+    /// <summary>面向自定义布局选择器的变体展示元数据，与 SupportedVariants 一一对应。</summary>
+    public IReadOnlyList<WidgetVariantDescriptor> Variants { get; internal set; } = [];
+
+    /// <summary>默认变体；注册时缺省为 SupportedVariants[0]。</summary>
+    public string DefaultVariantId { get; internal set; } = "";
+
+    /// <summary>显式变体渲染器；未提供的选项由旧版 Factory 适配器补齐。</summary>
+    public IReadOnlyList<IWidgetVariantRenderer> VariantRenderers { get; internal set; } = [];
+
     /// <summary>该模块精确渲染所需的应用维度能力；缺能力时统一降级。</summary>
     public AppDataCapability RequiredCapabilities { get; set; } = AppDataCapability.AppTotals;
 
@@ -95,7 +108,7 @@ public sealed class DelegateWidgetModule(WidgetDescriptor descriptor) : IStatWid
 {
     public WidgetDescriptor Descriptor { get; } = descriptor;
 
-    public WidgetView CreateView(WidgetContext context) => Descriptor.Factory(context);
+    public WidgetView CreateView(WidgetContext context) => WidgetRegistry.RenderVariant(Descriptor, context);
 }
 
 /// <summary>
@@ -104,6 +117,8 @@ public sealed class DelegateWidgetModule(WidgetDescriptor descriptor) : IStatWid
 /// </summary>
 public sealed class WidgetContext
 {
+    public ResolvedCardTheme CardTheme { get; init; } = ResolvedCardTheme.Resolve(ThemeManager.Current, null);
+
     public required StatsData Data { get; init; }
 
     public required TimeScopeRange Scope { get; init; }
@@ -165,6 +180,7 @@ public sealed class WidgetContext
 
     public WidgetContext WithVariant(string variantId) => new()
     {
+        CardTheme = CardTheme,
         Data = Data,
         Scope = Scope,
         Span = Span,
@@ -184,6 +200,7 @@ public sealed class WidgetContext
     /// <summary>栅格构建时注入当前模块的实际尺寸，供 3×1 / 6×2 等紧凑变体自适应。</summary>
     public WidgetContext WithSpan(WidgetSpan span) => new()
     {
+        CardTheme = CardTheme,
         Data = Data,
         Scope = Scope,
         Span = span,
@@ -203,6 +220,7 @@ public sealed class WidgetContext
     /// <summary>编辑器重建页面时把模块内交互的刷新回调指向编辑器自身。</summary>
     public WidgetContext WithRequestReload(Action? requestReload) => new()
     {
+        CardTheme = CardTheme,
         Data = Data,
         Scope = Scope,
         Span = Span,
@@ -218,10 +236,37 @@ public sealed class WidgetContext
         Models = Models,
         RequestReload = requestReload
     };
+
+    public WidgetContext WithStyle(WidgetStyleOverride? style) => new()
+    {
+        CardTheme = ResolvedCardTheme.Resolve(ThemeManager.Current, style),
+        Data = Data,
+        Scope = Scope,
+        Span = Span,
+        AppFilter = AppFilter,
+        Capabilities = Capabilities,
+        Profile = Profile,
+        AppPage = AppPage,
+        VariantId = VariantId,
+        Service = Service,
+        Live = Live,
+        Model = Model,
+        Rime = Rime,
+        Models = Models,
+        RequestReload = RequestReload
+    };
 }
 
 /// <summary>页面级聚合模型基类；具体页面用强类型子类承载快照。</summary>
-public abstract class WidgetPageModel;
+public abstract class WidgetPageModel
+{
+    public long LastRenderedRevision { get; private set; }
+
+    public void MarkRendered(long revision)
+    {
+        LastRenderedRevision = revision;
+    }
+}
 
 /// <summary>
 /// 模块视图描述。BentoCardFrame 负责统一外框，模块只提供内容与可选标题栏挂件。
@@ -241,6 +286,9 @@ public sealed class WidgetView
     public Thickness ContentPadding { get; init; } = new(16);
 
     public bool Elevated { get; init; }
+
+    /// <summary>核心主卡的低亮度径向主题光照；次级卡片不设置。</summary>
+    public Color? FocusTone { get; init; }
 
     public double FillOpacity { get; init; } = 1;
 
@@ -297,4 +345,11 @@ public sealed class WidgetLiveBus
     }
 
     public void Clear() => _widgets.Clear();
+
+    /// <summary>内容被变体/样式替换前移除旧视图，避免实时刷新继续持有隐藏卡片。</summary>
+    public void Unregister(Control root)
+    {
+        if (root is ILiveWidget live) _widgets.Remove(live);
+        foreach (ILiveWidget widget in root.GetLogicalDescendants().OfType<ILiveWidget>()) _widgets.Remove(widget);
+    }
 }

@@ -62,10 +62,10 @@ del /q "%OUT%\*.running" "%OUT%\*.ok" "%OUT%\*.fail" 2>nul
 
 for /f %%T in ('powershell -NoProfile -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()" 2^>nul') do set "START_SEC=%%T"
 
-set "TESTS=DistanceTests SaveReliabilityTests PersistenceGuardTests DataManagementTests WellbeingTests PressDurationTests MotionTests KeyPaletteTests RangeStatsTests RangeReportTests ActivityTimeTests AppActivityTests AppFlowTests HourProfileTests RimePhraseTests StorageUsageTests TrendCutoffTests AxisScaleTests ShortcutTests StatisticsTests HourlyCompareTests KeyboardHeatTests ClickHeatTests LiveRateTests FocusMonitorTests FocusBreakTests FocusPillTests FocusBreakToastTests PeripheralWearTests PeripheralWearMultiTests MouseWearMultiTests KeyboardIdentityTests MouseIdentityTests HealthLayoutTests HwheelDisplayTests ClickScreenIdentityTests PopupLifetimeTests ReportVisualTests Report110Tests KeyRangeTests Release120Tests ThemeLoadingTests ThemeOwnershipTests WuxiaThemeTests OriThemeTests GujianThemeTests Release100Tests AnomalyRenderTests RimeLogTests AutoStartTests DailyReportTests HookWatchdogTests RawInputTests MonthlyStorageTests SegmentTrayTests DbBootTests DbSchemaTests RingBufferTests DbWriterTests EpochMigrationTests MigrationTests ClickChannelTests CategoryProviderTests ClickChannelUiTests WidgetHoverTests SampleModeTests LayoutMetricsTests FlowAnalyzerTests TimelineWindowTests PrivacyMaskTests WellbeingAutomationTests TimelineInteractionTests BattleReportTests KmsPackageTests LayoutFlowTests PeriodReportTests PeriodPosterTests ReportPosterTests TransitionGhostTests CustomThemeTests PageSkinTests IconPackTests"
+set "TESTS=DistanceTests SaveReliabilityTests PersistenceGuardTests DataManagementTests WellbeingTests PressDurationTests MotionTests KeyPaletteTests RangeStatsTests RangeReportTests ActivityTimeTests AppActivityTests AppFlowTests HourProfileTests RimePhraseTests StorageUsageTests TrendCutoffTests AxisScaleTests ShortcutTests StatisticsTests HourlyCompareTests KeyboardHeatTests ClickHeatTests LiveRateTests FocusMonitorTests FocusBreakTests FocusPillTests FocusBreakToastTests PeripheralWearTests PeripheralWearMultiTests MouseWearMultiTests KeyboardIdentityTests MouseIdentityTests HealthLayoutTests HwheelDisplayTests ClickScreenIdentityTests PopupLifetimeTests ReportVisualTests Report110Tests KeyRangeTests Release120Tests ThemeLoadingTests ThemeOwnershipTests WuxiaThemeTests OriThemeTests GujianThemeTests Release100Tests AnomalyRenderTests RimeLogTests AutoStartTests DailyReportTests HookWatchdogTests RawInputTests MonthlyStorageTests SegmentTrayTests DbBootTests DbSchemaTests RingBufferTests DbWriterTests EpochMigrationTests MigrationTests ClickChannelTests CategoryProviderTests ClickChannelUiTests WidgetHoverTests SampleModeTests LayoutMetricsTests FlowAnalyzerTests TimelineWindowTests PrivacyMaskTests WellbeingAutomationTests TimelineInteractionTests BattleReportTests KmsPackageTests LayoutFlowTests PeriodReportTests PeriodPosterTests ReportPosterTests TransitionGhostTests TrendRepaintTests CustomThemeTests PageSkinTests IconPackTests ReliabilityTests"
 if defined THEME_ONLY set "TESTS=ThemeLoadingTests WuxiaThemeTests OriThemeTests GujianThemeTests CustomThemeTests"
 set "RENDERS=RenderDashboard DashboardAdditionsRender KeysHealthRender ClickHeatRender AppsRender TrendRender HoursRender KeysRender InsightsRender TextRender WidgetStorageRender ReportHabitRender ReportLiveRender CustomSkinRender PageIconRender"
-set "BENCH=ThemePerf"
+set "BENCH=ThemePerf PerfBaselineBench"
 
 set "SELECTED_LOGIC="
 for %%T in (%TESTS%) do (
@@ -234,10 +234,12 @@ if not defined LOGIC_ONLY (
         )
     )
     if defined RUN_BENCH (
-        if exist "%OUT%\%BENCH%.exe" (
-            echo.
-            echo [Bench] ThemePerf (keyboard heatmap frames, informational only)
-            "%OUT%\%BENCH%.exe"
+        for %%B in (%BENCH%) do (
+            if exist "%OUT%\%%B.exe" (
+                echo.
+                echo [Bench] %%B - informational only
+                "%OUT%\%%B.exe"
+            )
         )
     )
 )

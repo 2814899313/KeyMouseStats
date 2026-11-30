@@ -165,7 +165,8 @@ internal static class HeatWidgets
         {
             Content = new HeatCanvasView(model),
             HeaderHint = "所有通道汇总 · 色阶从冷到热",
-            HeaderTrailing = PageKit.Badge("MAP", PageKit.T.Cyan),
+            FocusTone = PageKit.T.Accent,
+            Elevated = true,
             ContentPadding = new Thickness(16)
         };
     }
@@ -180,7 +181,6 @@ internal static class HeatWidgets
             HeaderHint = focused
                 ? "按所选屏幕位置三等分 · 九宫格按所选屏幕计算"
                 : "按虚拟桌面位置三等分 · 跨屏全览",
-            HeaderTrailing = PageKit.Badge("3 × 3", PageKit.T.Orange),
             ContentPadding = new Thickness(16)
         };
     }
@@ -192,7 +192,6 @@ internal static class HeatWidgets
         {
             Content = new HeatTopCellsView(model),
             HeaderHint = "按点击次数排序 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("TOP", PageKit.T.Green),
             ContentPadding = new Thickness(12)
         };
     }
@@ -204,7 +203,6 @@ internal static class HeatWidgets
         {
             Content = new HeatChannelsView(model),
             HeaderHint = "五通道构成与采样摘要",
-            HeaderTrailing = PageKit.Badge("MIX", PageKit.T.Purple),
             ContentPadding = new Thickness(12)
         };
     }
@@ -266,20 +264,22 @@ internal sealed class HeatZonesView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         HeatMatrix matrix = _model.Matrix;
         long[] zones = matrix.Zones();
         long maximum = Math.Max(1, zones.Max());
         bool focused = matrix.FocusedScreen >= 0;
-        bool compact = _compact;
+        bool compact = _compact || Bounds.Height is > 0 and < 185;
+        _body.Spacing = compact ? 4 : 6;
         string scope = focused && matrix.FocusedScreen < _model.Monitors.Count
             ? $"屏幕 {matrix.FocusedScreen + 1} · {_model.Monitors[matrix.FocusedScreen].Width}×{_model.Monitors[matrix.FocusedScreen].Height} · {matrix.Total:N0} 次"
             : $"跨屏 · {matrix.ContentWidthPx}×{matrix.ContentHeightPx} · {matrix.Total:N0} 次";
         _body.Children.Add(PageKit.Muted(scope, compact ? 8 : 9));
 
         double gridHeight = compact
-            ? Math.Clamp(Bounds.Height - 46, 52, 88)
-            : Math.Clamp(Bounds.Height * 0.45, 90, 210);
+            ? Math.Clamp(Bounds.Height - 44, 84, 116)
+            : Math.Clamp(Bounds.Height * 0.5, 132, 210);
         Grid grid = new()
         {
             ColumnSpacing = compact ? 3 : 6,
@@ -304,16 +304,28 @@ internal sealed class HeatZonesView : UserControl
                 BorderBrush = PageKit.Brush(PageKit.Alpha(tone, 0.20 + 0.35 * fraction)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(compact ? 6 : 9),
-                Padding = new Thickness(compact ? 3 : 7, compact ? 2 : 4),
+                Padding = new Thickness(compact ? 3 : 7, compact ? 0 : 5),
+                ClipToBounds = true,
                 Child = new StackPanel
                 {
-                    Spacing = 0,
+                    Spacing = compact ? 0 : 1,
+                    VerticalAlignment = VerticalAlignment.Center,
                     Children =
                     {
-                        PageKit.Muted(HeatMatrix.ZoneName(index), compact ? 7.2 : 8.5),
-                        PageKit.Label(zones[index].ToString("N0"), compact ? 10 : 13,
-                            fraction > 0.6 ? tone : PageKit.T.Text, FontWeight.SemiBold),
-                        PageKit.Muted($"{zones[index] * 100.0 / Math.Max(1, matrix.Total):0.#}%", compact ? 7.2 : 8.5)
+                        PageKit.Label(
+                            HeatMatrix.ZoneName(index),
+                            compact ? 8.5 : 9.2,
+                            PageKit.T.Muted,
+                            null,
+                            maxWidth: compact ? 64 : 118,
+                            trimming: TextTrimming.CharacterEllipsis),
+                        PageKit.Label(
+                            $"{zones[index]:N0} · {zones[index] * 100.0 / Math.Max(1, matrix.Total):0.#}%",
+                            compact ? 9.2 : 11,
+                            fraction > 0.6 ? tone : PageKit.T.Text,
+                            FontWeight.SemiBold,
+                            maxWidth: compact ? 78 : 132,
+                            trimming: TextTrimming.CharacterEllipsis)
                     }
                 }
             };
@@ -371,6 +383,7 @@ internal sealed class HeatTopCellsView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         List<(int X, int Y, long Count)> cells = _model.Matrix.TopCells().Take(8).ToList();
         long max = Math.Max(1, cells.Count == 0 ? 1 : cells[0].Count);
         List<Control> rows = [];
@@ -412,8 +425,6 @@ internal sealed class HeatChannelsView : UserControl
         Content = _body;
         long[] channels = model.Matrix.ChannelTotals();
         long total = Math.Max(1, channels.Sum());
-        Color[] colors = [PageKit.T.Accent, PageKit.T.Green, PageKit.T.Orange, PageKit.T.Purple, PageKit.T.Cyan];
-        string[] labels = ["左键", "右键", "中键", "侧键 1", "侧键 2"];
         WrapPanel legend = new() { Orientation = Orientation.Horizontal };
         for (int i = 0; i < channels.Length; i++)
         {
@@ -422,13 +433,17 @@ internal sealed class HeatChannelsView : UserControl
                 continue;
             }
 
+            Color color = ChannelColor(i);
             legend.Children.Add(new Border
             {
                 Margin = new Thickness(0, 0, 8, 2),
                 Padding = new Thickness(7, 3),
                 CornerRadius = new CornerRadius(20),
-                Background = PageKit.Brush(PageKit.Alpha(colors[i], 0.10)),
-                Child = PageKit.LegendDot(colors[i], labels[i], $"{channels[i] * 100.0 / total:0.#}%")
+                Background = PageKit.Brush(PageKit.Alpha(color, 0.10)),
+                Child = PageKit.LegendDot(
+                    color,
+                    HeatMatrix.ChannelName(i),
+                    $"{channels[i] * 100.0 / total:0.#}%")
             });
         }
 
@@ -441,12 +456,21 @@ internal sealed class HeatChannelsView : UserControl
             Spacing = 14,
             Children =
             {
-                PageKit.Muted($"最热区域 {HeatMatrix.ZoneName(topZone)}", 9),
-                PageKit.Muted($"采样格 {model.Matrix.Cells:N0}", 9),
-                PageKit.Muted($"总点击 {model.Matrix.Total:N0}", 9)
+                PageKit.Muted($"最热区域 {HeatMatrix.ZoneName(topZone)}", 9.5),
+                PageKit.Muted($"采样格 {model.Matrix.Cells:N0}", 9.5),
+                PageKit.Muted($"总点击 {model.Matrix.Total:N0}", 9.5)
             }
         });
     }
+
+    internal static Color ChannelColor(int channel) => channel switch
+    {
+        1 => PageKit.T.Accent,
+        2 => PageKit.T.Green,
+        3 => PageKit.T.Orange,
+        4 => PageKit.T.Purple,
+        _ => PageKit.T.Muted
+    };
 }
 
 internal sealed class HeatMatrix
@@ -765,6 +789,7 @@ internal sealed class HeatSurface : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         if (_counts.Length == 0)
         {

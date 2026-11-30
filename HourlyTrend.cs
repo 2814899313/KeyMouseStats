@@ -260,6 +260,9 @@ namespace KeyMouseStats
             float left = Cx + 56, right = Cx + Cw - 28, top = 222, bottom = plotBottom;
             Func<int, float> px = delegate(int h) { return left + (right - left) * h / 23; };
             Func<double, float> py = delegate(double v) { return bottom - (float)(HourlyAxis.Clamp(_hourlyTrendMetric, v, ceiling) / ceiling) * (bottom - top); };
+            _hourlyTrendHoverLeft = left;
+            _hourlyTrendHoverRight = right;
+            _hourlyTrendHoverRect = new RectangleF(left - 8, top, right - left + 16, bottom - top + 24);
             for (int i = 0; i <= 4; i++)
             {
                 float y = bottom - (bottom - top) * i / 4;

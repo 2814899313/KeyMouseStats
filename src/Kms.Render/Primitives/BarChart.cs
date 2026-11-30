@@ -151,17 +151,8 @@ public static class BarChart
             }
 
             Color color = bar.Color ?? (bar.IsNegative ? theme.Red : theme.Accent);
-            IBrush brush = new SolidColorBrush(color);
             double r = Math.Min(radius, Math.Min(bar.Bounds.Width, bar.Bounds.Height) / 2);
-
-            if (r > 0)
-            {
-                context.DrawRectangle(brush, null, new RoundedRect(bar.Bounds, r, r), default);
-            }
-            else
-            {
-                context.FillRectangle(brush, bar.Bounds, 0);
-            }
+            ChartInk.Column(context, bar.Bounds, color, r, bar.IsNegative);
         }
     }
 

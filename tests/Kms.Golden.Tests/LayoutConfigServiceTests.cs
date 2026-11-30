@@ -380,7 +380,7 @@ public sealed class LayoutConfigServiceTests : IDisposable
         Assert.Contains("hardware.peripheral_wear", overviewModules);
         Assert.Contains("hourly.distribution_chart", overviewModules);
         Assert.DoesNotContain("trends.kpi.total", overviewModules);
-        Assert.DoesNotContain("chars.kpi.total", overviewModules);
+        Assert.Contains("chars.kpi.total", overviewModules);
 
         string[] trendsModules = WidgetRegistry.ForPage(PageId.Trends)
             .Select(static descriptor => descriptor.ModuleId)

@@ -94,21 +94,48 @@ internal static class CharsWidgets
 
     public static WidgetView CreateSummary(WidgetContext context)
     {
-        CharsWidgetModel model = Resolve(context);
-        RimeSlice? slice = model.Slice;
-        string firstRate = slice is null || slice.CandidateKnown == 0
+        RimeSlice? slice = Resolve(context).Slice;
+        string codeLength = slice is null || !double.IsFinite(slice.AverageCodeLength)
             ? "--"
-            : (slice.CandidateFirst * 100.0 / slice.CandidateKnown).ToString("0.#", CultureInfo.InvariantCulture) + "%";
-        string perCommit = slice is null || slice.TextCommits == 0
-            ? "--"
-            : (slice.TextChars / (double)slice.TextCommits).ToString("0.##", CultureInfo.InvariantCulture);
-        Control body = PageKit.StatStripBody(
-            ("上屏字数", PageKit.FormatCount(slice?.Chars ?? 0), PageKit.T.Accent),
-            ("上屏次数", PageKit.FormatCount(slice?.Commits ?? 0), PageKit.T.Green),
-            ("去重汉字", PageKit.FormatCount(slice?.DistinctHan ?? 0), PageKit.T.Cyan),
-            ("活跃天", $"{slice?.ActiveDays ?? 0}", PageKit.T.Purple),
-            ("平均每次", perCommit, PageKit.T.Orange),
-            ("首选率", firstRate, PageKit.T.Text));
+            : slice.AverageCodeLength.ToString("0.##", CultureInfo.InvariantCulture) + " 键／字";
+        (string Label, string Value, string Hint)[] metrics =
+        [
+            ("总上屏次数", PageKit.FormatCount(slice?.Commits ?? 0), "含标点及英文上屏"),
+            ("纯中文上屏字数", PageKit.FormatCount(slice?.Composition[0] ?? 0), "只计汉字，含混合输入中的汉字"),
+            ("编码样本数", PageKit.FormatCount(slice?.CodeSamples ?? 0), "有码长的中文或混合输入"),
+            ("平均编码键长", codeLength, "有效编码总键长 / 对应汉字数"),
+            ("活跃录入天数", PageKit.FormatCount(slice?.ActiveDays ?? 0), "区间内有上屏记录的天数"),
+            ("候选翻页率", MicroKpi.Percent(slice?.PagedCandidateRate ?? double.NaN), "非首选占比，仅计候选序已知样本")
+        ];
+
+        // 保留六列摘要与分隔线；复用微指标的文字色、等宽数字和自适应字号层级。
+        Grid body = new();
+        for (int i = 0; i < metrics.Length; i++)
+        {
+            body.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            (string label, string value, string hint) = metrics[i];
+            MicroKpiCard cell = new(label, value, hint, PageKit.T.Text)
+            {
+                Margin = new Thickness(i == 0 ? 0 : 12, 2, i == metrics.Length - 1 ? 0 : 12, 2)
+            };
+            ToolTip.SetTip(cell, $"{label} · {hint}");
+            Grid.SetColumn(cell, i);
+            body.Children.Add(cell);
+
+            if (i > 0)
+            {
+                Border line = new()
+                {
+                    Width = 1,
+                    Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Line, 0.55)),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 2, 0, 2)
+                };
+                Grid.SetColumn(line, i);
+                body.Children.Add(line);
+            }
+        }
+
         return new WidgetView
         {
             Content = body,
@@ -125,7 +152,8 @@ internal static class CharsWidgets
         {
             Content = new CharsCloudView(model),
             HeaderHint = "默认模糊 · 字卡颜色表示频率 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("CHARS", PageKit.T.Cyan),
+            FocusTone = PageKit.T.Accent,
+            Elevated = true,
             ContentPadding = new Thickness(16)
         };
     }
@@ -137,7 +165,6 @@ internal static class CharsWidgets
         {
             Content = new CharsWordsView(model),
             HeaderHint = "连续上屏的词语 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("PHRASES", PageKit.T.Purple),
             ContentPadding = new Thickness(16)
         };
     }
@@ -149,7 +176,7 @@ internal static class CharsWidgets
         {
             Content = new CharsChartsView(model),
             HeaderHint = "字符构成、小时分布、词长与候选效率",
-            HeaderTrailing = PageKit.Badge("CHARTS", PageKit.T.Orange),
+            FocusTone = PageKit.T.Accent,
             ContentPadding = new Thickness(16)
         };
     }
@@ -161,7 +188,6 @@ internal static class CharsWidgets
         {
             Content = new CharsPrivacyView(model),
             HeaderHint = "默认不渲染具体字符",
-            HeaderTrailing = PageKit.Badge("PRIVATE", PageKit.T.Cyan),
             ContentPadding = new Thickness(16)
         };
     }
@@ -182,6 +208,7 @@ internal sealed class CharsCloudView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         RimeSlice? slice = _model.Slice;
         if (slice is null)
         {
@@ -229,7 +256,7 @@ internal sealed class CharsCloudView : UserControl
                         {
                             PageKit.Label(glyph, 22, PageKit.T.Text, FontWeight.SemiBold),
                             PageKit.Muted(PageKit.FormatCount(count), 9),
-                            new PageKit.Proportion(count / (double)max, tone) { Height = 3 }
+                            new PageKit.Proportion(count / (double)max, tone) { Height = 9 }
                         }
                     }
                 };
@@ -272,6 +299,7 @@ internal sealed class CharsWordsView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         RimeSlice? slice = _model.Slice;
         if (slice is null)
         {
@@ -361,6 +389,7 @@ internal sealed class CharsChartsView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         (string Title, Control Chart)[] charts = ChartSet();
         int pageCount = Math.Max(1, (charts.Length + 3) / 4);
         _page = Math.Clamp(_page, 0, pageCount - 1);

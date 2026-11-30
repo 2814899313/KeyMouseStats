@@ -89,6 +89,10 @@ v3 没有 headless 模式，需要保持 v3 托盘程序与 v4 同时运行：
 4. 验收：`keys/clicks/wheel` 误差 < 0.1%，队列 `DroppedEvents=0`，无崩溃。
 5. v3 的 SQLite 不写 hold；按住时长只能比 v4 文本与 v3 `stats.txt` 的 `hold_v1` 总量。
 
+仓库现在提供 `tools\start-24h-compare.bat` 与
+`tools\finish-24h-compare.bat`：前者启动双轨并保存起点快照，后者在正常退出后
+保存终点快照并生成增量报告。报告按增量比较，不受两边启动时刻或历史存档不同的影响。
+
 ## 仍未完成
 
 - v3 与 v4 同机并行 24 小时计数对拍；

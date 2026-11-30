@@ -33,6 +33,9 @@ public sealed class DayRecord
     public Dictionary<string, long> ComboCounts { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, AppUsage> Apps { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>按进程路径的精确办公输入指纹，来自 VK 分桶；缺项表示未采集，非全零。</summary>
+    public Dictionary<string, long[]> AppInputGroups { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     public double ActiveSeconds { get; set; }
     public double IdleSeconds { get; set; }
     public double[] ActiveHours { get; } = new double[24];
@@ -134,6 +137,20 @@ public sealed class DayRecord
             for (int i = 0; i < 6; i++)
             {
                 target.KeyGroups[i] += app.KeyGroups[i];
+            }
+        }
+
+        foreach ((string path, long[] groups) in other.AppInputGroups)
+        {
+            if (!AppInputGroups.TryGetValue(path, out long[]? target))
+            {
+                target = new long[6];
+                AppInputGroups[path] = target;
+            }
+
+            for (int group = 0; group < Math.Min(6, groups.Length); group++)
+            {
+                target[group] += groups[group];
             }
         }
 

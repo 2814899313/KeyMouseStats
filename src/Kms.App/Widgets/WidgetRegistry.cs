@@ -140,8 +140,9 @@ public static class WidgetRegistry
             OwnerPage = PageId.Hourly,
             AllowedPages = new HashSet<PageId> { PageId.Overview },
             DefaultSpan = new WidgetSpan(8, 3),
-            SupportedSpans = [new(8, 3), new(8, 4), new(12, 3), new(6, 2), new(3, 2)],
-            SupportedVariants = ["columns", "area", "polar"],
+            SupportedSpans = [new(8, 3), new(8, 4), new(12, 3), new(6, 2), new(3, 2), new(6, 3)],
+            SupportedVariants = ["columns", "area", "polar", "matrix"],
+            VariantRenderers = [new WeekdayHourMatrixRenderer()],
             Factory = HourlyWidgets.CreateChart
         }));
 
@@ -225,7 +226,7 @@ public static class WidgetRegistry
             Category = "keys",
             OwnerPage = PageId.Keys,
             DefaultSpan = new WidgetSpan(4, 5),
-            SupportedSpans = [new(4, 5), new(5, 5), new(12, 5)],
+            SupportedSpans = [new(4, 5), new(5, 5), new(12, 5), new(6, 3)],
             SupportedVariants = ["histogram"],
             Factory = KeysWidgets.CreateHolds
         }));
@@ -309,7 +310,11 @@ public static class WidgetRegistry
             Title = "24 小时心流时间线",
             Category = "insights",
             OwnerPage = PageId.Insights,
-            AllowedPages = new HashSet<PageId> { PageId.Overview },
+            AllowedPages = new HashSet<PageId>
+            {
+                PageId.Overview, PageId.Trends, PageId.Hourly, PageId.Keys,
+                PageId.Apps, PageId.Chars, PageId.Daily, PageId.Heatmap
+            },
             DefaultSpan = new WidgetSpan(8, 3),
             SupportedSpans = [new(8, 3), new(8, 4), new(12, 3)],
             SupportedVariants = ["timeline"],
@@ -455,8 +460,9 @@ public static class WidgetRegistry
             Category = "daily",
             OwnerPage = PageId.Daily,
             DefaultSpan = new WidgetSpan(5, 2),
-            SupportedSpans = [new(5, 2), new(5, 1), new(12, 2)],
-            SupportedVariants = ["list"],
+            SupportedSpans = [new(5, 2), new(5, 1), new(12, 2), new(6, 2)],
+            SupportedVariants = ["list", "treemap", "bubbles"],
+            VariantRenderers = [new AppAreaVariantRenderer("treemap", daily: true), new AppAreaVariantRenderer("bubbles", daily: true)],
             Factory = DailyWidgets.CreateApps
         }));
 
@@ -503,7 +509,7 @@ public static class WidgetRegistry
             Category = "heatmap",
             OwnerPage = PageId.Heatmap,
             DefaultSpan = new WidgetSpan(8, 3),
-            SupportedSpans = [new(8, 3), new(8, 4), new(8, 5), new(12, 4)],
+            SupportedSpans = [new(8, 3), new(8, 4), new(8, 5), new(12, 4), new(12, 3)],
             SupportedVariants = ["grid"],
             Factory = HeatWidgets.CreateCanvas
         }));
@@ -562,9 +568,11 @@ public static class WidgetRegistry
             Title = "应用排行",
             Category = "apps",
             OwnerPage = PageId.Apps,
+            AllowedPages = new HashSet<PageId> { PageId.Overview, PageId.Insights, PageId.Chars },
             DefaultSpan = new WidgetSpan(8, 5),
-            SupportedSpans = [new(8, 5), new(8, 4), new(12, 5), new(12, 4), new(6, 2), new(3, 2)],
-            SupportedVariants = ["list"],
+            SupportedSpans = [new(8, 5), new(8, 4), new(12, 5), new(12, 4), new(6, 2), new(3, 2), new(12, 2)],
+            SupportedVariants = ["list", "treemap", "bubbles"],
+            VariantRenderers = [new AppAreaVariantRenderer("treemap"), new AppAreaVariantRenderer("bubbles")],
             Factory = AppsWidgets.CreateRanking
         }));
 
@@ -587,8 +595,9 @@ public static class WidgetRegistry
             Category = "apps",
             OwnerPage = PageId.Apps,
             DefaultSpan = new WidgetSpan(4, 3),
-            SupportedSpans = [new(4, 3), new(4, 2), new(6, 3), new(6, 2)],
-            SupportedVariants = ["stacked"],
+            SupportedSpans = [new(4, 3), new(4, 2), new(6, 3), new(6, 2), new(12, 3)],
+            SupportedVariants = ["stacked", "matrix"],
+            VariantRenderers = [new AppKeyMatrixRenderer()],
             Factory = AppsWidgets.CreateComposition
         }));
 
@@ -617,8 +626,10 @@ public static class WidgetRegistry
         Register(new DelegateWidgetModule(Micro("insights.kpi.sessions", "有效专注段", PageId.Insights, "insights", InsightsWidgets.CreateKpiSessions)));
         Register(new DelegateWidgetModule(Micro("insights.kpi.flow_score", "心流节律", PageId.Insights, "insights", InsightsWidgets.CreateKpiFlowScore)));
 
-        Register(new DelegateWidgetModule(Micro("chars.kpi.total", "上屏字数", PageId.Chars, "chars", CharsWidgets.CreateKpiTotal)));
-        Register(new DelegateWidgetModule(Micro("chars.kpi.avg_len", "平均上屏长度", PageId.Chars, "chars", CharsWidgets.CreateKpiAverageLength)));
+        Register(new DelegateWidgetModule(Micro("chars.kpi.total", "上屏字数", PageId.Chars, "chars", CharsWidgets.CreateKpiTotal,
+            new HashSet<PageId> { PageId.Overview, PageId.Daily })));
+        Register(new DelegateWidgetModule(Micro("chars.kpi.avg_len", "平均上屏长度", PageId.Chars, "chars", CharsWidgets.CreateKpiAverageLength,
+            new HashSet<PageId> { PageId.Overview, PageId.Insights })));
         Register(new DelegateWidgetModule(Micro("chars.kpi.distinct", "去重汉字", PageId.Chars, "chars", CharsWidgets.CreateKpiDistinct)));
         Register(new DelegateWidgetModule(Micro("chars.kpi.first_rate", "候选首选率", PageId.Chars, "chars", CharsWidgets.CreateKpiFirstRate)));
 
@@ -669,7 +680,27 @@ public static class WidgetRegistry
         return !string.IsNullOrWhiteSpace(requested)
                && descriptor.SupportedVariants.Contains(requested, StringComparer.Ordinal)
             ? requested
-            : descriptor.SupportedVariants[0];
+            : string.IsNullOrWhiteSpace(descriptor.DefaultVariantId)
+                ? descriptor.SupportedVariants[0]
+                : descriptor.DefaultVariantId;
+    }
+
+    /// <summary>按显式变体渲染器创建视图；旧模块由静态 Factory 适配器兼容。</summary>
+    public static WidgetView RenderVariant(WidgetDescriptor descriptor, WidgetContext context)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        ArgumentNullException.ThrowIfNull(context);
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(context.CardTheme);
+        string variantId = ResolveVariant(descriptor, context.VariantId);
+        IWidgetVariantRenderer? renderer = descriptor.VariantRenderers.FirstOrDefault(
+            candidate => string.Equals(candidate.VariantId, variantId, StringComparison.Ordinal));
+        WidgetView view = renderer is null
+            ? descriptor.Factory(context.WithVariant(variantId))
+            : renderer.Render(context.WithVariant(variantId));
+        Kms.Render.Theming.CardThemeScope.SetTheme(view.Content, context.CardTheme);
+        if (view.HeaderTrailing is { } trailing)
+            Kms.Render.Theming.CardThemeScope.SetTheme(trailing, context.CardTheme);
+        return view;
     }
 
     public static void Register(IStatWidgetModule module)
@@ -732,10 +763,24 @@ public static class WidgetRegistry
             throw new ArgumentException($"模块 {descriptor.ModuleId} 必须声明至少一个有效变体。", nameof(module));
         }
 
+        descriptor.Variants = WidgetVariantCatalog.Normalize(descriptor);
+
         if (descriptor.Factory is null)
         {
             throw new ArgumentException($"模块 {descriptor.ModuleId} 缺少静态工厂委托。", nameof(module));
         }
+
+        IWidgetVariantRenderer[] renderers = descriptor.VariantRenderers.ToArray();
+        if (renderers.Select(static renderer => renderer.VariantId).Distinct(StringComparer.Ordinal).Count() != renderers.Length
+            || renderers.Any(renderer => !descriptor.SupportedVariants.Contains(renderer.VariantId, StringComparer.Ordinal)))
+        {
+            throw new ArgumentException($"模块 {descriptor.ModuleId} 的显式渲染器必须使用唯一且已声明的变体标识。", nameof(module));
+        }
+
+        descriptor.VariantRenderers = descriptor.SupportedVariants
+            .Select(id => renderers.FirstOrDefault(renderer => string.Equals(renderer.VariantId, id, StringComparison.Ordinal))
+                ?? new DelegateWidgetVariantRenderer(id, context => descriptor.Factory(context.WithVariant(id))))
+            .ToArray();
 
         ApplyCapabilities(descriptor);
         Modules.Add(descriptor.ModuleId, module);
@@ -810,14 +855,16 @@ public static class WidgetRegistry
         string title,
         PageId ownerPage,
         string category,
-        Func<WidgetContext, WidgetView> factory) => new()
+        Func<WidgetContext, WidgetView> factory,
+        IReadOnlySet<PageId>? allowedPages = null) => new()
     {
         ModuleId = moduleId,
         Title = title,
         Category = category,
         OwnerPage = ownerPage,
+        AllowedPages = allowedPages ?? new HashSet<PageId>(),
         DefaultSpan = new WidgetSpan(3, 1),
-        SupportedSpans = [new(3, 1), new(3, 2)],
+        SupportedSpans = [new(3, 1), new(3, 2), new(4, 1), new(6, 1), new(6, 2)],
         SupportedVariants = ["value"],
         Factory = factory
     };
@@ -828,6 +875,7 @@ public static class WidgetRegistry
         Title = title,
         Category = "overview",
         OwnerPage = PageId.Overview,
+        AllowedPages = kind == KpiKind.Active ? new HashSet<PageId> { PageId.Insights } : new HashSet<PageId>(),
         DefaultSpan = new WidgetSpan(3, 1),
         SupportedSpans = [new(3, 1), new(4, 1), new(6, 1), new(4, 2), new(6, 2)],
         SupportedVariants = ["sparkline", "minimal"],

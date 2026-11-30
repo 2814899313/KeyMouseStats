@@ -33,6 +33,12 @@ internal static class RawInputNative
     public const int GidcArrival = 1;
     public const int GidcRemoval = 2;
 
+    // ---- Session / power notifications ----
+
+    public const uint WmWtsSessionChange = 0x02B1;
+    public const uint WmPowerBroadcast = 0x0218;
+    public const uint NotifyForThisSession = 0;
+
     /// <summary>RAWINPUTHEADER 的固定部分：dwType + dwSize。</summary>
     public const int HeaderPrefixSize = 8;
 
@@ -147,4 +153,12 @@ internal static class RawInputNative
 
     [DllImport("user32.dll")]
     internal static extern void PostQuitMessage(int exitCode);
+
+    [DllImport("Wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTSRegisterSessionNotification(IntPtr hWnd, uint flags);
+
+    [DllImport("Wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
 }

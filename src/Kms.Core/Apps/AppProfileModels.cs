@@ -58,6 +58,10 @@ public readonly record struct AppHourlyBucket(
 
 public readonly record struct AppKeyCount(int Vk, long Count);
 
+/// <summary>保留自然日的小时桶，供星期×小时投影；不能从已跨日合并的 Hours 反推。</summary>
+public readonly record struct AppDatedHourlyBucket(
+    DateTime Date, int Hour, long Keys, long Clicks, double ActiveSeconds);
+
 public readonly record struct AppHeatCell(
     int Channel,
     int CellX,
@@ -89,6 +93,8 @@ public sealed class AppProfileSnapshot
     public required AppTotalsSnapshot Totals { get; init; }
 
     public IReadOnlyList<AppHourlyBucket> Hours { get; init; } = [];
+
+    public IReadOnlyList<AppDatedHourlyBucket> DatedHours { get; init; } = [];
 
     public IReadOnlyList<AppKeyCount> Keys { get; init; } = [];
 

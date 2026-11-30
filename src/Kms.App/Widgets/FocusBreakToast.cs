@@ -86,12 +86,9 @@ internal sealed class FocusBreakToast : OverlayWindow
             ? "已经连续使用一段时间，站起来走走，看看远处。"
             : body;
         Show();
-        if (Screens.Primary is { } screen)
+        if (Screens.Primary is not null)
         {
-            PixelRect area = screen.WorkingArea;
-            Position = new PixelPoint(
-                area.X + (area.Width - (int)Width) / 2,
-                area.Bottom - (int)Height - 48);
+            PlaceOnScreen(Kms.App.Platform.OverlayPlacement.BottomCenter(this, 48));
         }
 
         _hideTimer.Stop();

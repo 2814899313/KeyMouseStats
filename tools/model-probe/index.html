@@ -1,0 +1,1877 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>模型可用性探测 · Model Probe</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #060911;
+    --panel: rgba(15, 23, 42, .74);
+    --panel-solid: #0d1526;
+    --border: rgba(148, 163, 184, .14);
+    --border-strong: rgba(148, 163, 184, .26);
+    --text: #e8eef9;
+    --muted: #93a3ba;
+    --faint: #64748b;
+    --accent: #7c8cff;
+    --accent-2: #5eead4;
+    --ok: #4ade80;
+    --bad: #fb7185;
+    --warn: #fbbf24;
+    --info: #60a5fa;
+    --radius: 18px;
+    --shadow: 0 24px 70px rgba(0, 0, 0, .38);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(900px 500px at 8% -12%, rgba(99, 102, 241, .24), transparent 62%),
+      radial-gradient(820px 520px at 102% 8%, rgba(20, 184, 166, .15), transparent 62%),
+      radial-gradient(700px 420px at 55% 112%, rgba(236, 72, 153, .09), transparent 62%);
+  }
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(148, 163, 184, .045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, .045) 1px, transparent 1px);
+    background-size: 64px 64px;
+    mask-image: radial-gradient(ellipse at 50% 0%, #000, transparent 76%);
+    -webkit-mask-image: radial-gradient(ellipse at 50% 0%, #000, transparent 76%);
+  }
+
+  .shell {
+    width: min(1180px, 100%);
+    margin: 0 auto;
+    padding: 46px 24px 80px;
+  }
+
+  .hero { padding: 10px 4px 28px; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .logo {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 22px rgba(124, 140, 255, .9);
+  }
+  .local-badge {
+    padding: 2px 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    font-size: 10px;
+    letter-spacing: .12em;
+    color: var(--accent-2);
+  }
+  .hero h1 {
+    margin: 14px 0 10px;
+    font-size: clamp(30px, 5vw, 48px);
+    line-height: 1.08;
+    letter-spacing: -.035em;
+    background: linear-gradient(100deg, #fff 18%, #b9c4ff 56%, #7ee8d8 92%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .hero p {
+    max-width: 820px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 15px;
+  }
+  .hero .muted { color: var(--faint); }
+
+  .panel {
+    background: linear-gradient(180deg, rgba(20, 30, 52, .80), rgba(12, 19, 34, .80));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+
+  .config {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 20px;
+    padding: 24px;
+    margin-bottom: 18px;
+  }
+  .field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .span2 { grid-column: span 2; }
+  .field > label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  input, select, textarea {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(5, 10, 20, .62);
+    color: var(--text);
+    padding: 11px 13px;
+    font: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+  }
+  input::placeholder, textarea::placeholder { color: #526178; }
+  input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
+  input:focus, select:focus, textarea:focus {
+    border-color: rgba(124, 140, 255, .75);
+    background: rgba(8, 14, 27, .86);
+    box-shadow: 0 0 0 4px rgba(124, 140, 255, .13);
+  }
+  select { cursor: pointer; }
+  textarea {
+    resize: vertical;
+    min-height: 96px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: 13px;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: .92em;
+    color: #c7d2fe;
+    background: rgba(124, 140, 255, .10);
+    border: 1px solid rgba(124, 140, 255, .14);
+    border-radius: 5px;
+    padding: 1px 5px;
+  }
+  .hint { margin: 0; font-size: 12px; color: var(--faint); }
+  .hint code { color: var(--muted); background: rgba(148, 163, 184, .08); border-color: rgba(148, 163, 184, .12); }
+
+  .key-row { display: flex; gap: 8px; }
+  .key-row input { flex: 1; }
+  .icon-btn {
+    flex: none;
+    min-width: 64px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(148, 163, 184, .06);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .icon-btn:hover { color: var(--text); border-color: var(--border-strong); background: rgba(148, 163, 184, .11); }
+
+  .checks { flex-direction: row; flex-wrap: wrap; gap: 18px; padding-top: 2px; }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .check input {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent);
+    flex: none;
+  }
+  .check input:disabled + span { opacity: .45; }
+
+  .actions { flex-direction: row; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .status-text {
+    color: var(--muted);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  button { font: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .45; }
+  .primary {
+    padding: 11px 24px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    color: #fff;
+    font-weight: 800;
+    letter-spacing: .01em;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6 56%, #14b8a6);
+    box-shadow: 0 12px 32px rgba(99, 102, 241, .30);
+    transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
+  }
+  .primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 16px 40px rgba(99, 102, 241, .42); filter: brightness(1.04); }
+  .ghost {
+    padding: 10px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(148, 163, 184, .06);
+    color: var(--muted);
+    transition: color .18s ease, border-color .18s ease, background .18s ease;
+  }
+  .ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: rgba(148, 163, 184, .11); }
+  .small { padding: 7px 12px; font-size: 12px; }
+
+  .notice {
+    margin-bottom: 18px;
+    padding: 14px 18px;
+    border: 1px solid rgba(251, 191, 36, .32);
+    border-radius: 14px;
+    background: rgba(251, 191, 36, .08);
+    color: #fde68a;
+    font-size: 13px;
+  }
+  .notice code { color: #fef3c7; background: rgba(251, 191, 36, .12); border-color: rgba(251, 191, 36, .22); }
+
+  .advanced { padding: 0 24px; margin-bottom: 18px; }
+  .advanced summary {
+    padding: 16px 0;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .advanced summary:hover { color: var(--text); }
+  .advanced[open] { padding-bottom: 20px; }
+  .advanced .hint { margin: 4px 0 10px; }
+
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .stat {
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: rgba(148, 163, 184, .05);
+  }
+  .stat-label {
+    display: block;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .10em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .stat strong {
+    display: block;
+    margin-top: 2px;
+    font-size: 24px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+  }
+  .stat.ok strong { color: var(--ok); }
+  .stat.bad strong { color: var(--bad); }
+  .stat.warn strong { color: var(--warn); }
+  .stat.time strong { color: var(--info); font-size: 20px; }
+
+  .progress {
+    grid-column: 1 / -1;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, .12);
+    overflow: hidden;
+  }
+  #progressBar {
+    width: 0;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width .25s ease;
+  }
+  .progress-label {
+    grid-column: 1 / -1;
+    margin-top: -6px;
+    text-align: right;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--faint);
+  }
+
+  .available { padding: 22px 24px; margin-bottom: 18px; }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .panel-head h2 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .model-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 14px;
+    border: 1px solid rgba(74, 222, 128, .34);
+    border-radius: 999px;
+    background: rgba(74, 222, 128, .08);
+    color: #bbf7d0;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: 13px;
+    transition: background .18s ease, border-color .18s ease, transform .18s ease;
+  }
+  .model-chip::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 10px var(--ok);
+    flex: none;
+  }
+  .model-chip:hover { background: rgba(74, 222, 128, .16); border-color: rgba(74, 222, 128, .55); transform: translateY(-1px); }
+  .empty-state { margin: 14px 0 0; color: var(--faint); font-size: 14px; }
+
+  .results { padding: 22px 24px 8px; margin-bottom: 24px; }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .toolbar input[type="search"] {
+    width: 230px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    transition: color .18s ease, background .18s ease, border-color .18s ease;
+  }
+  .chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .chip.active { color: #fff; background: rgba(124, 140, 255, .18); border-color: rgba(124, 140, 255, .52); }
+
+  .table-wrap { margin-top: 16px; overflow-x: auto; }
+  table { width: 100%; min-width: 900px; border-collapse: collapse; }
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(13, 21, 38, .95);
+    backdrop-filter: blur(8px);
+    text-align: left;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .10em;
+    text-transform: uppercase;
+    color: var(--faint);
+    white-space: nowrap;
+  }
+  td {
+    padding: 11px 12px;
+    border-bottom: 1px solid rgba(148, 163, 184, .07);
+    font-size: 13px;
+    vertical-align: top;
+  }
+  tbody tr:hover { background: rgba(148, 163, 184, .045); }
+  tbody tr[data-kind="ok"] { background: rgba(74, 222, 128, .028); }
+  tbody tr[data-kind="bad"] { background: rgba(251, 113, 133, .022); }
+  td.num { width: 46px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  td.model code {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: #c7d2fe;
+    font-size: 12.5px;
+    word-break: break-all;
+  }
+  tr[data-kind="ok"] td.model code { color: #bbf7d0; }
+  td.c-protocol, td.c-http, td.c-latency {
+    white-space: nowrap;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  td.c-detail {
+    max-width: 380px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  tr.hidden-row { display: none; }
+  .loading-row td {
+    padding: 40px 12px;
+    text-align: center;
+    color: var(--faint);
+    font-size: 13px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+  .pill.pending, .pill.stopped { color: var(--faint); background: rgba(148, 163, 184, .08); border-color: rgba(148, 163, 184, .14); }
+  .pill.running { color: var(--info); background: rgba(96, 165, 250, .10); border-color: rgba(96, 165, 250, .30); }
+  .pill.running i { animation: pulse 1s ease-in-out infinite; }
+  .pill.ok { color: #bbf7d0; background: rgba(74, 222, 128, .10); border-color: rgba(74, 222, 128, .32); }
+  .pill.bad { color: #fecdd3; background: rgba(251, 113, 133, .10); border-color: rgba(251, 113, 133, .32); }
+  .pill.warn { color: #fde68a; background: rgba(251, 191, 36, .10); border-color: rgba(251, 191, 36, .32); }
+  .pill.error { color: #fdba74; background: rgba(251, 146, 60, .10); border-color: rgba(251, 146, 60, .32); }
+  .pill.timeout { color: #c4b5fd; background: rgba(167, 139, 250, .10); border-color: rgba(167, 139, 250, .30); }
+  .pill.endpoint { color: #cbd5e1; background: rgba(148, 163, 184, .10); border-color: rgba(148, 163, 184, .24); }
+
+  @keyframes pulse { 50% { opacity: .22; } }
+
+  footer {
+    padding: 6px 4px 0;
+    text-align: center;
+    font-size: 12px;
+    color: var(--faint);
+  }
+  footer code { color: var(--muted); background: rgba(148, 163, 184, .08); border-color: rgba(148, 163, 184, .12); }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    z-index: 50;
+    max-width: min(560px, 92vw);
+    padding: 11px 18px;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    background: #111c31;
+    color: var(--text);
+    font-size: 13px;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    transform: translate(-50%, 18px);
+    pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease;
+    overflow-wrap: anywhere;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.ok { border-color: rgba(74, 222, 128, .42); }
+  .toast.warn { border-color: rgba(251, 191, 36, .45); }
+  .toast.error { border-color: rgba(251, 113, 133, .52); }
+
+  .hidden { display: none !important; }
+
+  @media (max-width: 900px) {
+    .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .summary .time { grid-column: span 2; }
+  }
+  @media (max-width: 720px) {
+    .shell { padding: 28px 16px 60px; }
+    .config { grid-template-columns: 1fr; padding: 20px; }
+    .span2 { grid-column: auto; }
+    .checks { flex-direction: column; gap: 10px; }
+    .toolbar input[type="search"] { width: 100%; }
+    .toolbar { align-items: stretch; }
+    .results { padding: 18px 16px 6px; }
+    .available { padding: 18px 16px; }
+    .advanced { padding: 0 20px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="hero">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span>Model Probe</span>
+      <span class="local-badge">LOCAL</span>
+    </div>
+    <h1>模型可用性探测</h1>
+    <p>一键检测你的 API Key 当前真正能调用的模型。 <span class="muted">/models 只是目录，能不能用要实际发一次请求才算数。</span></p>
+  </header>
+
+  <div id="modeNotice" class="notice hidden">
+    当前是直接打开 HTML 的模式，浏览器很可能被 <strong>CORS</strong> 拦截。请运行 <code>start.bat</code>（或 <code>node server.js</code>），再访问 <code>http://127.0.0.1:8787</code>。
+  </div>
+
+  <noscript>
+    <div class="notice">需要启用 JavaScript 才能探测模型。</div>
+  </noscript>
+
+  <section class="panel config">
+    <div class="field span2">
+      <label for="baseUrl">Base URL</label>
+      <input id="baseUrl" type="url" value="https://api.xingchiapi.com/v1" placeholder="https://api.example.com/v1" spellcheck="false" autocomplete="off">
+      <p class="hint">通常以 <code>/v1</code> 结尾。留空路径时会自动尝试补全 <code>/v1</code>。</p>
+    </div>
+
+    <div class="field span2">
+      <label for="apiKey">API Key</label>
+      <div class="key-row">
+        <input id="apiKey" type="password" placeholder="sk-..." spellcheck="false" autocomplete="off">
+        <button id="toggleKey" class="icon-btn" type="button">显示</button>
+      </div>
+      <p class="hint">密钥只保存在当前页面内存里；勾选“记住密钥”后才会写入本机浏览器 localStorage。</p>
+    </div>
+
+    <div class="field">
+      <label for="protocol">接口协议</label>
+      <select id="protocol">
+        <option value="auto" selected>自动（先 Responses，再 Chat）</option>
+        <option value="responses">Responses API</option>
+        <option value="chat">Chat Completions</option>
+      </select>
+      <p id="protocolHint" class="hint"></p>
+    </div>
+
+    <div class="field">
+      <label for="concurrency">并发数</label>
+      <input id="concurrency" type="number" min="1" max="10" step="1" value="3">
+    </div>
+
+    <div class="field">
+      <label for="timeout">单模型超时（秒）</label>
+      <input id="timeout" type="number" min="5" max="120" step="1" value="30">
+    </div>
+
+    <div class="field">
+      <label for="maxTokens">最大输出 tokens</label>
+      <input id="maxTokens" type="number" min="1" max="512" step="1" value="16">
+    </div>
+
+    <div class="field span2 checks">
+      <label class="check" for="storeFalse"><input id="storeFalse" type="checkbox" checked><span>Responses 请求带 <code>store: false</code></span></label>
+      <label class="check" for="rememberKey"><input id="rememberKey" type="checkbox"><span>记住 API Key（仅本机）</span></label>
+    </div>
+
+    <div class="field span2 actions">
+      <button id="startBtn" class="primary" type="button">开始探测</button>
+      <button id="stopBtn" class="ghost" type="button" disabled>停止</button>
+      <span id="statusText" class="status-text" aria-live="polite">就绪</span>
+    </div>
+  </section>
+
+  <details class="panel advanced" id="advanced">
+    <summary>高级：手动添加模型 ID</summary>
+    <p class="hint">当 <code>/models</code> 不可用，或想测试未列出的模型时，每行填一个模型 ID。它会和自动获取的列表合并去重。</p>
+    <textarea id="manualModels" rows="4" spellcheck="false" placeholder="gpt-6.1-sol&#10;另一个模型 ID"></textarea>
+
+    <div class="field" style="margin-top:14px">
+      <label for="userAgent">User-Agent（客户端白名单）</label>
+      <input id="userAgent" type="text" value="opencode/1.18.21 model-probe/1.0" spellcheck="false" autocomplete="off">
+      <p class="hint">部分中转站会校验客户端 UA。星驰 API 当前要求以 <code>opencode/</code> 等白名单客户端开头；默认值可直接用。留空则不发送。</p>
+    </div>
+  </details>
+
+  <section id="summary" class="summary hidden">
+    <div class="stat"><span class="stat-label">模型总数</span><strong id="statTotal">0</strong></div>
+    <div class="stat ok"><span class="stat-label">可用</span><strong id="statOk">0</strong></div>
+    <div class="stat bad"><span class="stat-label">不可用</span><strong id="statBad">0</strong></div>
+    <div class="stat warn"><span class="stat-label">异常 / 限流</span><strong id="statWarn">0</strong></div>
+    <div class="stat time"><span class="stat-label">本次耗时</span><strong id="statTime">0.0s</strong></div>
+    <div class="progress" aria-hidden="true"><div id="progressBar"></div></div>
+    <div id="progressLabel" class="progress-label">0 / 0</div>
+  </section>
+
+  <section id="availablePanel" class="panel available hidden">
+    <div class="panel-head">
+      <h2>现在可用的模型</h2>
+      <button id="copyAllBtn" class="ghost small" type="button">复制全部</button>
+    </div>
+    <div id="availableList" class="chips"></div>
+    <p class="hint">点击模型名即可复制。判断标准：实际调用返回 2xx，且响应体里没有错误对象。</p>
+  </section>
+
+  <section id="resultsPanel" class="panel results hidden">
+    <div class="panel-head">
+      <h2>探测结果</h2>
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="筛选模型 ID / 错误信息" spellcheck="false" autocomplete="off">
+        <div class="filters" id="filters">
+          <button class="chip active" type="button" data-filter="all">全部</button>
+          <button class="chip" type="button" data-filter="ok">可用</button>
+          <button class="chip" type="button" data-filter="bad">不可用</button>
+          <button class="chip" type="button" data-filter="warn">异常</button>
+        </div>
+        <button id="retryBtn" class="ghost small" type="button" disabled>重测失败项</button>
+        <button id="exportBtn" class="ghost small" type="button">导出 JSON</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>模型 ID</th>
+            <th>状态</th>
+            <th>协议</th>
+            <th>HTTP</th>
+            <th>耗时</th>
+            <th>详情</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    请求经由本机 <code>127.0.0.1</code> 小代理转发，API Key 只发送到你填写的 Base URL，不会上传到其他地方。
+  </footer>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+const PROXY_TOKEN = "__PROXY_TOKEN__";
+const PROXY_MODE = PROXY_TOKEN !== "__PROXY_TOKEN__";
+
+const SETTINGS_KEY = "modelProbe.settings.v1";
+const KEY_KEY = "modelProbe.key.v1";
+
+const $ = (selector) => document.querySelector(selector);
+
+const els = {
+  modeNotice: $("#modeNotice"),
+  baseUrl: $("#baseUrl"),
+  apiKey: $("#apiKey"),
+  toggleKey: $("#toggleKey"),
+  protocol: $("#protocol"),
+  protocolHint: $("#protocolHint"),
+  concurrency: $("#concurrency"),
+  timeout: $("#timeout"),
+  maxTokens: $("#maxTokens"),
+  storeFalse: $("#storeFalse"),
+  rememberKey: $("#rememberKey"),
+  startBtn: $("#startBtn"),
+  stopBtn: $("#stopBtn"),
+  statusText: $("#statusText"),
+  manualModels: $("#manualModels"),
+  userAgent: $("#userAgent"),
+  summary: $("#summary"),
+  statTotal: $("#statTotal"),
+  statOk: $("#statOk"),
+  statBad: $("#statBad"),
+  statWarn: $("#statWarn"),
+  statTime: $("#statTime"),
+  progressBar: $("#progressBar"),
+  progressLabel: $("#progressLabel"),
+  availablePanel: $("#availablePanel"),
+  availableList: $("#availableList"),
+  copyAllBtn: $("#copyAllBtn"),
+  resultsPanel: $("#resultsPanel"),
+  search: $("#search"),
+  filters: $("#filters"),
+  retryBtn: $("#retryBtn"),
+  exportBtn: $("#exportBtn"),
+  tbody: $("#tbody"),
+  toast: $("#toast")
+};
+
+const KIND_META = {
+  pending: { label: "待测", cls: "pending" },
+  running: { label: "探测中", cls: "running" },
+  ok: { label: "可用", cls: "ok" },
+  bad: { label: "不可用", cls: "bad" },
+  warn: { label: "限流", cls: "warn" },
+  error: { label: "错误", cls: "error" },
+  timeout: { label: "超时", cls: "timeout" },
+  auth: { label: "密钥无效", cls: "bad" },
+  endpoint: { label: "接口不支持", cls: "endpoint" },
+  stopped: { label: "已停止", cls: "stopped" }
+};
+
+const KIND_DETAIL = {
+  pending: "—",
+  running: "正在请求…",
+  ok: "调用成功",
+  bad: "不可用",
+  warn: "触发限流",
+  error: "请求错误",
+  timeout: "请求超时",
+  auth: "API Key 无效",
+  endpoint: "接口不可用",
+  stopped: "已停止"
+};
+
+const state = {
+  rows: new Map(),
+  results: new Map(),
+  controllers: new Set(),
+  running: false,
+  cancelled: false,
+  fatal: "",
+  total: 0,
+  done: 0,
+  startedAt: 0,
+  timer: null,
+  filter: "all",
+  search: "",
+  baseUrl: "",
+  protocol: "auto"
+};
+
+init();
+
+function init() {
+  loadSettings();
+  bindEvents();
+  updateProtocolUI();
+  updateButtons(false);
+  if (!PROXY_MODE) {
+    els.modeNotice.classList.remove("hidden");
+  }
+}
+
+function bindEvents() {
+  els.startBtn.addEventListener("click", startFullProbe);
+  els.stopBtn.addEventListener("click", stopProbe);
+  els.retryBtn.addEventListener("click", startRetry);
+  els.exportBtn.addEventListener("click", exportJson);
+  els.copyAllBtn.addEventListener("click", copyAvailableModels);
+  els.toggleKey.addEventListener("click", toggleKeyVisibility);
+  els.protocol.addEventListener("change", updateProtocolUI);
+  els.search.addEventListener("input", () => {
+    state.search = els.search.value;
+    applyFilter();
+  });
+
+  els.filters.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-filter]");
+    if (!button) return;
+    setFilter(button.dataset.filter);
+  });
+
+  els.availableList.addEventListener("click", (event) => {
+    const chip = event.target.closest(".model-chip");
+    if (chip) copyText(chip.dataset.model || "");
+  });
+
+  for (const input of [els.baseUrl, els.apiKey]) {
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !state.running) {
+        event.preventDefault();
+        startFullProbe();
+      }
+    });
+  }
+}
+
+function updateProtocolUI() {
+  const protocol = els.protocol.value;
+  els.storeFalse.disabled = protocol === "chat";
+  if (protocol === "auto") {
+    els.protocolHint.textContent = "先试 /responses，失败后再试 /chat/completions。星驰 API 建议保持“自动”或“Responses”。";
+  } else if (protocol === "responses") {
+    els.protocolHint.textContent = "只探测 /responses 接口。";
+  } else {
+    els.protocolHint.textContent = "只探测 /chat/completions 接口（星驰 API 已停用此接口）。";
+  }
+}
+
+function toggleKeyVisibility() {
+  const hidden = els.apiKey.type === "password";
+  els.apiKey.type = hidden ? "text" : "password";
+  els.toggleKey.textContent = hidden ? "隐藏" : "显示";
+}
+
+function readConfig() {
+  return {
+    baseUrl: normalizeBase(els.baseUrl.value),
+    apiKey: els.apiKey.value.trim(),
+    protocol: els.protocol.value,
+    concurrency: clampInt(els.concurrency.value, 1, 10, 3),
+    timeoutMs: clampInt(els.timeout.value, 5, 120, 30) * 1000,
+    maxTokens: clampInt(els.maxTokens.value, 1, 512, 16),
+    storeFalse: els.storeFalse.checked,
+    rememberKey: els.rememberKey.checked,
+    userAgent: els.userAgent.value.trim(),
+    manualModels: parseManualModels(els.manualModels.value)
+  };
+}
+
+function validateConfig(cfg) {
+  if (!cfg.baseUrl) {
+    toast("请填写 Base URL", "error");
+    els.baseUrl.focus();
+    return false;
+  }
+
+  let url;
+  try {
+    url = new URL(cfg.baseUrl);
+  } catch {
+    toast("Base URL 格式不正确", "error");
+    els.baseUrl.focus();
+    return false;
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    toast("Base URL 必须以 http:// 或 https:// 开头", "error");
+    els.baseUrl.focus();
+    return false;
+  }
+
+  if (!cfg.apiKey) {
+    toast("请填写 API Key", "error");
+    els.apiKey.focus();
+    return false;
+  }
+
+  return true;
+}
+
+async function startFullProbe() {
+  if (state.running) return;
+
+  const cfg = readConfig();
+  if (!validateConfig(cfg)) return;
+
+  els.baseUrl.value = cfg.baseUrl;
+  els.concurrency.value = String(cfg.concurrency);
+  els.timeout.value = String(cfg.timeoutMs / 1000);
+  els.maxTokens.value = String(cfg.maxTokens);
+  saveSettings(cfg);
+
+  state.running = true;
+  state.cancelled = false;
+  state.fatal = "";
+  state.results.clear();
+  state.rows.clear();
+  state.baseUrl = cfg.baseUrl;
+  state.protocol = cfg.protocol;
+
+  setFilter("all");
+  els.search.value = "";
+  state.search = "";
+  updateButtons(true);
+  showPanels();
+  showLoadingRow("正在获取模型列表…");
+  els.availablePanel.classList.add("hidden");
+  updateSummary(0);
+  setProgress(0, 0);
+  setStatus("正在获取模型列表…");
+  startElapsed();
+
+  let base = cfg.baseUrl;
+  let models = [];
+  let listError = null;
+
+  try {
+    let res = await fetchModelList(base, cfg.apiKey, cfg.userAgent);
+
+    if (res.status === 404 && isRootBase(base)) {
+      const alt = base + "/v1";
+      const res2 = await fetchModelList(alt, cfg.apiKey, cfg.userAgent);
+      if (res2.status === 200) {
+        base = alt;
+        els.baseUrl.value = alt;
+        res = res2;
+        toast("已自动补全 /v1", "info");
+      }
+    }
+
+    if (res.status !== 200) {
+      const detail = extractError(res.text)?.message || ("HTTP " + res.status);
+      throw new Error("获取模型列表失败：" + detail);
+    }
+
+    models = parseModelList(res.text);
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      listError = new Error("获取模型列表超时");
+    } else {
+      listError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  if (state.cancelled) {
+    state.running = false;
+    stopElapsed();
+    updateButtons(false);
+    showLoadingRow("已停止");
+    setStatus("已停止");
+    return;
+  }
+
+  const authFailed = listError && /(^|\D)401(\D|$)|unauthorized|invalid.*api.?key|密钥无效/i.test(listError.message);
+  if (authFailed) {
+    state.running = false;
+    stopElapsed();
+    updateButtons(false);
+    showLoadingRow("API Key 无效");
+    setStatus(listError.message);
+    toast(listError.message, "error");
+    return;
+  }
+
+  if (listError && !models.length && !cfg.manualModels.length) {
+    state.running = false;
+    stopElapsed();
+    updateButtons(false);
+    showLoadingRow("无法获取模型列表");
+    setStatus(listError.message);
+    toast("获取模型列表失败", "error");
+    return;
+  }
+
+  models = dedupe(models.concat(cfg.manualModels));
+
+  if (!models.length) {
+    state.running = false;
+    stopElapsed();
+    updateButtons(false);
+    showLoadingRow("没有可探测的模型");
+    setStatus("模型列表为空，请检查 Base URL，或在“高级”里手动填写模型 ID");
+    return;
+  }
+
+  cfg.baseUrl = base;
+  state.baseUrl = base;
+  renderRows(models);
+  updateSummary(models.length);
+  setProgress(0, models.length);
+
+  if (listError) {
+    setStatus("模型列表获取失败，使用手动列表：" + models.length + " 个模型");
+    toast("模型列表获取失败，继续探测手动列表", "warn");
+  } else {
+    setStatus("找到 " + models.length + " 个模型，开始探测…");
+  }
+
+  try {
+    await runProbe(models, cfg);
+  } finally {
+    finishProbe();
+  }
+}
+
+async function startRetry() {
+  if (state.running) return;
+
+  const cfg = readConfig();
+  if (!validateConfig(cfg)) return;
+
+  const failed = [];
+  for (const [id, result] of state.results) {
+    if (!["ok", "pending", "running"].includes(result.kind)) failed.push(id);
+  }
+
+  if (!failed.length) {
+    toast("没有需要重测的模型", "info");
+    return;
+  }
+
+  els.baseUrl.value = cfg.baseUrl;
+  saveSettings(cfg);
+
+  state.running = true;
+  state.cancelled = false;
+  state.fatal = "";
+  state.baseUrl = cfg.baseUrl;
+  state.protocol = cfg.protocol;
+  updateButtons(true);
+  els.availablePanel.classList.add("hidden");
+  startElapsed();
+  setStatus("重测 " + failed.length + " 个模型…");
+
+  for (const id of failed) {
+    state.results.set(id, { kind: "pending" });
+    setRowResult(id, { kind: "pending" });
+  }
+  applyFilter();
+
+  try {
+    await runProbe(failed, cfg);
+  } finally {
+    finishProbe();
+  }
+}
+
+function stopProbe() {
+  if (!state.running) return;
+  state.cancelled = true;
+  setStatus("正在停止…");
+  cancelInflight();
+}
+
+async function runProbe(models, cfg) {
+  state.total = models.length;
+  state.done = 0;
+  setProgress(0, state.total);
+
+  const concurrency = Math.max(1, Math.min(cfg.concurrency, models.length));
+  let next = 0;
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (true) {
+      if (state.cancelled) return;
+
+      const index = next++;
+      if (index >= models.length) return;
+
+      const id = models[index];
+      state.results.set(id, { kind: "running" });
+      setRowResult(id, { kind: "running" });
+
+      let result;
+      try {
+        result = await probeModel(id, cfg);
+      } catch (error) {
+        result = { kind: "error", latency: null, detail: error?.message || String(error) };
+      }
+
+      if (state.cancelled && result.kind !== "auth") {
+        result = { kind: "stopped", latency: result.latency ?? null, detail: state.fatal || "已停止" };
+      }
+
+      state.results.set(id, result);
+      setRowResult(id, result);
+      state.done += 1;
+      setProgress(state.done, state.total);
+      updateSummary();
+      applyFilter();
+
+      if (result.kind === "auth") {
+        state.fatal = result.detail || "API Key 无效或已过期";
+        state.cancelled = true;
+        cancelInflight();
+        setStatus("密钥无效，已停止：" + state.fatal);
+        return;
+      }
+    }
+  });
+
+  await Promise.all(workers);
+}
+
+async function probeModel(model, cfg) {
+  const protocols = cfg.protocol === "auto" ? ["responses", "chat"] : [cfg.protocol];
+  const attempts = [];
+
+  for (const protocol of protocols) {
+    if (state.cancelled) return { kind: "stopped", detail: state.fatal || "已停止" };
+
+    const attempt = await callModel(protocol, model, cfg);
+    attempts.push(attempt);
+
+    if (attempt.kind === "ok" || attempt.kind === "auth" || attempt.kind === "stopped") return attempt;
+    if (cfg.protocol !== "auto") return attempt;
+    if (attempt.kind === "timeout" || attempt.network) return attempt;
+  }
+
+  return mergeAttempts(attempts);
+}
+
+async function callModel(protocol, model, cfg) {
+  const path = protocol === "responses" ? "/responses" : "/chat/completions";
+  const body = protocol === "responses"
+    ? Object.assign(
+        { model: model, input: "ping", max_output_tokens: cfg.maxTokens, stream: false },
+        cfg.storeFalse ? { store: false } : {}
+      )
+    : {
+        model: model,
+        messages: [{ role: "user", content: "ping" }],
+        max_tokens: Math.min(cfg.maxTokens, 32),
+        stream: false
+      };
+
+  const started = performance.now();
+
+  const requestHeaders = {
+    "Content-Type": "application/json",
+    Authorization: "Bearer " + cfg.apiKey
+  };
+  if (cfg.userAgent) requestHeaders["User-Agent"] = cfg.userAgent;
+
+  try {
+    const res = await proxyFetch(
+      cfg.baseUrl + path,
+      {
+        method: "POST",
+        headers: requestHeaders,
+        body: JSON.stringify(body)
+      },
+      cfg.timeoutMs
+    );
+
+    const latency = Math.round(performance.now() - started);
+
+    if (res.status >= 200 && res.status < 300) {
+      const error = extractError(res.text);
+      if (!error) {
+        return {
+          kind: "ok",
+          status: res.status,
+          latency: latency,
+          protocol: protocol,
+          detail: protocol === "responses" ? "Responses 调用成功" : "Chat 调用成功"
+        };
+      }
+      return {
+        kind: "bad",
+        status: res.status,
+        latency: latency,
+        protocol: null,
+        detail: error.message || "返回了错误内容"
+      };
+    }
+
+    return classify(res.status, extractError(res.text), res.text, latency);
+  } catch (error) {
+    const latency = Math.round(performance.now() - started);
+
+    if (state.cancelled) {
+      return { kind: "stopped", latency: latency, detail: state.fatal || "已停止" };
+    }
+
+    if (error && error.name === "AbortError") {
+      return { kind: "timeout", latency: latency, detail: "超过 " + Math.round(cfg.timeoutMs / 1000) + " 秒未响应" };
+    }
+
+    const message = error?.message || String(error);
+    if (PROXY_MODE && /fetch failed|failed to fetch|networkerror|load failed/i.test(message)) {
+      return {
+        kind: "error",
+        latency: latency,
+        detail: "无法连接本地代理，请确认 start.bat 的窗口仍在运行。",
+        network: true
+      };
+    }
+    if (!PROXY_MODE && /fetch failed|failed to fetch|networkerror|load failed/i.test(message)) {
+      return {
+        kind: "error",
+        latency: latency,
+        detail: "网络请求失败，可能被 CORS 拦截。请用 start.bat 启动本地代理页。",
+        network: true
+      };
+    }
+
+    return { kind: "error", latency: latency, detail: message, network: true };
+  }
+}
+
+function classify(status, error, text, latency) {
+  const code = String(error?.code || "").toLowerCase();
+  const message = String(error?.message || "").trim();
+  const raw = message || clip(text, 240);
+
+  if (status === 401) {
+    return { kind: "auth", status: status, latency: latency, protocol: null, detail: raw || "API Key 无效或已过期（401）" };
+  }
+  if (status === 429) {
+    return { kind: "warn", status: status, latency: latency, protocol: null, detail: raw || "触发限流（429）" };
+  }
+  if (code.includes("client_not_allowed") || message.toLowerCase().includes("client_not_allowed")) {
+    return {
+      kind: "bad",
+      status: status,
+      latency: latency,
+      protocol: null,
+      detail: "中转站拒绝该客户端（client_not_allowed）。请在“高级”里把 User-Agent 改成白名单内的值，星驰 API 可直接使用默认的 opencode/... 。"
+    };
+  }
+  if (isEndpointProblem(status, code, message)) {
+    return { kind: "endpoint", status: status, latency: latency, protocol: null, detail: raw || ("接口不可用（" + status + "）") };
+  }
+  if (status === 403) {
+    return { kind: "bad", status: status, latency: latency, protocol: null, detail: raw || "无权限或地区限制（403）" };
+  }
+  if (status === 404) {
+    return { kind: "bad", status: status, latency: latency, protocol: null, detail: raw || "模型未开通或不存在（404）" };
+  }
+  if (status >= 500) {
+    return { kind: "error", status: status, latency: latency, protocol: null, detail: raw || ("上游错误（" + status + "）") };
+  }
+  return { kind: "bad", status: status, latency: latency, protocol: null, detail: raw || ("请求被拒绝（" + status + "）") };
+}
+
+function mergeAttempts(attempts) {
+  const responses = attempts[0];
+  const chat = attempts[1];
+  if (!chat) return responses;
+
+  const combined = "Responses: " + (responses.detail || responses.kind) + "；Chat: " + (chat.detail || chat.kind);
+  const real = [responses, chat].find((attempt) => attempt.kind !== "endpoint");
+
+  if (!real) {
+    return {
+      kind: "endpoint",
+      status: responses.status ?? chat.status,
+      latency: (responses.latency || 0) + (chat.latency || 0),
+      protocol: null,
+      detail: combined.slice(0, 500)
+    };
+  }
+
+  return {
+    kind: real.kind,
+    status: real.status,
+    latency: (responses.latency || 0) + (chat.latency || 0),
+    protocol: null,
+    detail: combined.slice(0, 500)
+  };
+}
+
+function isEndpointProblem(status, code, message) {
+  if (status === 405) return true;
+
+  const text = (code + " " + message).toLowerCase();
+
+  if (status === 404) {
+    const modelContext = /model/.test(text) && /(not found|not exist|not available|not supported|unsupported)/.test(text);
+    if (modelContext) return false;
+    return !/model/.test(text);
+  }
+
+  if (text.includes("chat_completions_disabled")) return true;
+
+  return /invalid url|unknown url|unknown endpoint|unsupported endpoint|endpoint not found|route not found|no route|not implemented|method not allowed|unknown request url|invalid path/.test(text);
+}
+
+function extractError(text) {
+  if (!text) return null;
+  const trimmed = String(text).trim();
+  if (!trimmed) return null;
+  if (/^<!doctype html|^<html/i.test(trimmed)) {
+    return { code: "html", message: "上游返回了 HTML 错误页" };
+  }
+
+  let data;
+  try {
+    data = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (!data || typeof data !== "object") return null;
+
+  const error = data.error;
+  if (error == null && !data.message && !data.detail) return null;
+
+  if (typeof error === "string") {
+    return { code: "", message: error };
+  }
+
+  if (error && typeof error === "object") {
+    const code = error.code || error.type || "";
+    const message = error.message || error.detail || "";
+    if (code || message) {
+      return { code: String(code), message: String(message || code) };
+    }
+  }
+
+  if (data.message || data.detail) {
+    return {
+      code: String(data.code || data.type || ""),
+      message: String(data.message || data.detail)
+    };
+  }
+
+  return null;
+}
+
+function parseModelList(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return [];
+  }
+
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.models)
+        ? data.models
+        : [];
+
+  const ids = [];
+  for (const item of list) {
+    const id = typeof item === "string" ? item : item?.id || item?.name || item?.model;
+    if (typeof id === "string" && id.trim()) ids.push(id.trim());
+  }
+
+  return dedupe(ids);
+}
+
+function parseManualModels(text) {
+  return dedupe(
+    String(text || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+  );
+}
+
+async function fetchModelList(base, apiKey, userAgent) {
+  const headers = { Authorization: "Bearer " + apiKey };
+  if (userAgent) headers["User-Agent"] = userAgent;
+
+  return proxyFetch(
+    base + "/models",
+    { method: "GET", headers: headers },
+    20000
+  );
+}
+
+async function proxyFetch(url, options, timeoutMs) {
+  const controller = new AbortController();
+  state.controllers.add(controller);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    if (!PROXY_MODE) {
+      const response = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+      return {
+        status: response.status,
+        text: await response.text(),
+        headers: response.headers
+      };
+    }
+
+    const response = await fetch("/api/proxy", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Proxy-Token": PROXY_TOKEN
+      },
+      body: JSON.stringify({
+        url: url,
+        method: options.method || "GET",
+        headers: options.headers || {},
+        body: options.body
+      }),
+      signal: controller.signal
+    });
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error("本地代理返回异常（HTTP " + response.status + "）");
+    }
+
+    if (!data.ok) throw new Error(data.error || "本地代理请求失败");
+
+    return {
+      status: data.status,
+      text: data.body,
+      headers: data.headers || {}
+    };
+  } finally {
+    clearTimeout(timer);
+    state.controllers.delete(controller);
+  }
+}
+
+function renderRows(models) {
+  els.tbody.replaceChildren();
+  state.rows.clear();
+  state.results.clear();
+
+  const fragment = document.createDocumentFragment();
+
+  models.forEach((id, index) => {
+    const row = document.createElement("tr");
+    row.dataset.kind = "pending";
+    row.dataset.model = id;
+
+    const number = document.createElement("td");
+    number.className = "num";
+    number.textContent = String(index + 1);
+
+    const model = document.createElement("td");
+    model.className = "model";
+    const code = document.createElement("code");
+    code.textContent = id;
+    model.append(code);
+
+    const status = document.createElement("td");
+    status.className = "c-status";
+    status.append(makePill("pending"));
+
+    const protocol = document.createElement("td");
+    protocol.className = "c-protocol";
+    protocol.textContent = "—";
+
+    const http = document.createElement("td");
+    http.className = "c-http";
+    http.textContent = "—";
+
+    const latency = document.createElement("td");
+    latency.className = "c-latency";
+    latency.textContent = "—";
+
+    const detail = document.createElement("td");
+    detail.className = "c-detail";
+    detail.textContent = "—";
+
+    row.append(number, model, status, protocol, http, latency, detail);
+    fragment.append(row);
+
+    state.rows.set(id, row);
+    state.results.set(id, { kind: "pending" });
+  });
+
+  els.tbody.append(fragment);
+  applyFilter();
+}
+
+function setRowResult(id, result) {
+  const row = state.rows.get(id);
+  if (!row) return;
+
+  row.dataset.kind = result.kind || "pending";
+  row.querySelector(".c-status").replaceChildren(makePill(result));
+  row.querySelector(".c-protocol").textContent = protocolLabel(result.protocol);
+  row.querySelector(".c-http").textContent = result.status != null ? String(result.status) : "—";
+  row.querySelector(".c-latency").textContent = result.latency != null ? result.latency + "ms" : "—";
+
+  const detail = result.detail || KIND_DETAIL[result.kind] || "";
+  const cell = row.querySelector(".c-detail");
+  cell.textContent = detail;
+  cell.title = detail;
+}
+
+function makePill(kindOrResult) {
+  const kind = typeof kindOrResult === "string" ? kindOrResult : kindOrResult.kind;
+  const meta = KIND_META[kind] || KIND_META.error;
+
+  const pill = document.createElement("span");
+  pill.className = "pill " + meta.cls;
+
+  const dot = document.createElement("i");
+  dot.setAttribute("aria-hidden", "true");
+
+  const label = document.createElement("span");
+  label.textContent = meta.label;
+
+  pill.append(dot, label);
+  return pill;
+}
+
+function protocolLabel(protocol) {
+  if (protocol === "responses") return "Responses";
+  if (protocol === "chat") return "Chat";
+  return "—";
+}
+
+function showLoadingRow(text) {
+  els.tbody.replaceChildren();
+  const row = document.createElement("tr");
+  row.className = "loading-row";
+  const cell = document.createElement("td");
+  cell.colSpan = 7;
+  cell.textContent = text;
+  row.append(cell);
+  els.tbody.append(row);
+}
+
+function showPanels() {
+  els.summary.classList.remove("hidden");
+  els.resultsPanel.classList.remove("hidden");
+}
+
+function updateButtons(running) {
+  els.startBtn.disabled = running;
+  els.stopBtn.disabled = !running;
+  els.retryBtn.disabled = running || !hasRetryable();
+  els.startBtn.textContent = running ? "探测中…" : "开始探测";
+}
+
+function hasRetryable() {
+  for (const result of state.results.values()) {
+    if (["bad", "auth", "endpoint", "warn", "error", "timeout", "stopped"].includes(result.kind)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function finishProbe() {
+  cancelInflight();
+  state.running = false;
+
+  for (const [id, result] of state.results) {
+    if (result.kind === "pending" || result.kind === "running") {
+      const outcome = state.cancelled
+        ? { kind: "stopped", detail: state.fatal || "已停止" }
+        : { kind: "error", detail: "探测中断" };
+      state.results.set(id, outcome);
+      setRowResult(id, outcome);
+    }
+  }
+
+  stopElapsed();
+  updateButtons(false);
+  updateSummary();
+  applyFilter();
+  renderAvailable();
+  els.availablePanel.classList.remove("hidden");
+
+  const ok = countOk();
+  const total = state.rows.size;
+
+  if (state.fatal) {
+    setStatus("已停止：" + state.fatal);
+    toast("API Key 无效，探测已停止", "error");
+  } else if (state.cancelled) {
+    setStatus("已停止：" + ok + " 个可用 / " + total + " 个模型");
+    toast("已停止", "warn");
+  } else {
+    setStatus("完成：" + ok + " 个可用 / " + total + " 个模型");
+    toast(ok ? "探测完成，" + ok + " 个模型可用" : "探测完成，没有发现可用模型", ok ? "ok" : "warn");
+  }
+}
+
+function countOk() {
+  let count = 0;
+  for (const result of state.results.values()) {
+    if (result.kind === "ok") count += 1;
+  }
+  return count;
+}
+
+function renderAvailable() {
+  const ids = [];
+  for (const [id, result] of state.results) {
+    if (result.kind === "ok") ids.push(id);
+  }
+
+  els.availableList.replaceChildren();
+
+  if (!ids.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-state";
+    empty.textContent = "没有探测到可用模型。检查 API Key、分组权限、Base URL，或换一个协议再试。";
+    els.availableList.append(empty);
+    els.copyAllBtn.disabled = true;
+    return;
+  }
+
+  els.copyAllBtn.disabled = false;
+  for (const id of ids) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "model-chip";
+    chip.dataset.model = id;
+    chip.title = "点击复制";
+    chip.textContent = id;
+    els.availableList.append(chip);
+  }
+}
+
+function copyAvailableModels() {
+  const ids = [];
+  for (const [id, result] of state.results) {
+    if (result.kind === "ok") ids.push(id);
+  }
+  if (ids.length) copyText(ids.join("\n"));
+}
+
+function updateSummary(totalOverride) {
+  let ok = 0;
+  let bad = 0;
+  let warn = 0;
+
+  for (const result of state.results.values()) {
+    if (result.kind === "ok") ok += 1;
+    else if (["bad", "auth", "endpoint"].includes(result.kind)) bad += 1;
+    else if (["warn", "error", "timeout"].includes(result.kind)) warn += 1;
+  }
+
+  const total = totalOverride != null ? totalOverride : state.rows.size;
+  els.statTotal.textContent = String(total);
+  els.statOk.textContent = String(ok);
+  els.statBad.textContent = String(bad);
+  els.statWarn.textContent = String(warn);
+}
+
+function setProgress(done, total) {
+  state.done = done;
+  state.total = total;
+  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+  els.progressBar.style.width = percent + "%";
+  els.progressLabel.textContent = done + " / " + total;
+}
+
+function startElapsed() {
+  stopElapsed();
+  state.startedAt = Date.now();
+  els.statTime.textContent = "0.0s";
+  state.timer = setInterval(() => {
+    if (!state.running) return;
+    els.statTime.textContent = ((Date.now() - state.startedAt) / 1000).toFixed(1) + "s";
+  }, 100);
+}
+
+function stopElapsed() {
+  if (state.timer) {
+    clearInterval(state.timer);
+    state.timer = null;
+  }
+  if (state.startedAt) {
+    els.statTime.textContent = ((Date.now() - state.startedAt) / 1000).toFixed(1) + "s";
+  }
+}
+
+function cancelInflight() {
+  for (const controller of state.controllers) {
+    try {
+      controller.abort();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function setFilter(filter) {
+  state.filter = filter;
+  for (const button of els.filters.querySelectorAll("button[data-filter]")) {
+    button.classList.toggle("active", button.dataset.filter === filter);
+  }
+  applyFilter();
+}
+
+function applyFilter() {
+  const query = state.search.trim().toLowerCase();
+
+  for (const [id, row] of state.rows) {
+    const result = state.results.get(id) || { kind: "pending" };
+    const label = KIND_META[result.kind]?.label || "";
+    const haystack = (id + " " + label + " " + (result.detail || "")).toLowerCase();
+
+    const matchesQuery = !query || haystack.includes(query);
+    const matchesFilter =
+      state.filter === "all" ||
+      (state.filter === "ok" && result.kind === "ok") ||
+      (state.filter === "bad" && ["bad", "auth", "endpoint"].includes(result.kind)) ||
+      (state.filter === "warn" && ["warn", "error", "timeout"].includes(result.kind));
+
+    row.classList.toggle("hidden-row", !(matchesQuery && matchesFilter));
+  }
+}
+
+function setStatus(text) {
+  els.statusText.textContent = text;
+}
+
+function exportJson() {
+  const results = [];
+  for (const [model, result] of state.results) {
+    results.push({
+      model: model,
+      status: result.kind,
+      statusLabel: KIND_META[result.kind]?.label || result.kind,
+      httpStatus: result.status ?? null,
+      latencyMs: result.latency ?? null,
+      protocol: result.protocol || null,
+      detail: result.detail || ""
+    });
+  }
+
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    baseUrl: state.baseUrl || els.baseUrl.value.trim(),
+    protocolMode: state.protocol || els.protocol.value,
+    summary: {
+      total: state.rows.size,
+      available: results.filter((item) => item.status === "ok").length,
+      unavailable: results.filter((item) => ["bad", "auth", "endpoint"].includes(item.status)).length,
+      issues: results.filter((item) => ["warn", "error", "timeout"].includes(item.status)).length
+    },
+    results: results
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "model-probe-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("已导出 JSON（不含 API Key）", "ok");
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    toast("已复制", "ok");
+  } catch {
+    toast("复制失败，请手动选择", "error");
+  }
+}
+
+let toastTimer = null;
+
+function toast(message, type) {
+  els.toast.textContent = message;
+  els.toast.className = "toast show " + (type || "info");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.remove("show");
+  }, 3200);
+}
+
+function saveSettings(cfg) {
+  const settings = {
+    baseUrl: cfg.baseUrl,
+    protocol: cfg.protocol,
+    concurrency: cfg.concurrency,
+    timeoutSec: cfg.timeoutMs / 1000,
+    maxTokens: cfg.maxTokens,
+    storeFalse: cfg.storeFalse,
+    rememberKey: cfg.rememberKey,
+    userAgent: cfg.userAgent,
+    manualModels: els.manualModels.value
+  };
+
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    if (cfg.rememberKey) {
+      localStorage.setItem(KEY_KEY, cfg.apiKey);
+    } else {
+      localStorage.removeItem(KEY_KEY);
+    }
+  } catch {
+    // localStorage can be unavailable in private mode.
+  }
+}
+
+function loadSettings() {
+  let settings = {};
+  try {
+    settings = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {};
+  } catch {
+    settings = {};
+  }
+
+  if (typeof settings.baseUrl === "string" && settings.baseUrl.trim()) {
+    els.baseUrl.value = settings.baseUrl;
+  }
+  if (["auto", "responses", "chat"].includes(settings.protocol)) {
+    els.protocol.value = settings.protocol;
+  }
+  if (settings.concurrency) {
+    els.concurrency.value = String(clampInt(settings.concurrency, 1, 10, 3));
+  }
+  if (settings.timeoutSec) {
+    els.timeout.value = String(clampInt(settings.timeoutSec, 5, 120, 30));
+  }
+  if (settings.maxTokens) {
+    els.maxTokens.value = String(clampInt(settings.maxTokens, 1, 512, 16));
+  }
+  if (typeof settings.storeFalse === "boolean") {
+    els.storeFalse.checked = settings.storeFalse;
+  }
+  if (typeof settings.rememberKey === "boolean") {
+    els.rememberKey.checked = settings.rememberKey;
+  }
+  if (typeof settings.manualModels === "string") {
+    els.manualModels.value = settings.manualModels;
+  }
+  if (typeof settings.userAgent === "string" && settings.userAgent.trim()) {
+    els.userAgent.value = settings.userAgent;
+  }
+  if (settings.rememberKey) {
+    try {
+      const key = localStorage.getItem(KEY_KEY);
+      if (key) els.apiKey.value = key;
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function normalizeBase(value) {
+  return String(value || "").trim().replace(/\/+$/, "");
+}
+
+function isRootBase(value) {
+  try {
+    const url = new URL(value);
+    return url.pathname === "/" || url.pathname === "";
+  } catch {
+    return false;
+  }
+}
+
+function clampInt(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(number)));
+}
+
+function dedupe(list) {
+  const seen = new Set();
+  const output = [];
+  for (const item of list) {
+    const value = String(item);
+    if (!seen.has(value)) {
+      seen.add(value);
+      output.push(value);
+    }
+  }
+  return output;
+}
+
+function clip(value, length) {
+  const text = String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  if (text.length <= length) return text;
+  return text.slice(0, length - 1) + "…";
+}
+</script>
+</body>
+</html>

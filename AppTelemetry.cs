@@ -33,7 +33,12 @@ namespace KeyMouseStats
                 && !string.Equals(_previous.ProcessPath, _pending.ProcessPath, StringComparison.OrdinalIgnoreCase))
             {
                 DayRecord day = Analysis.GetDay(now.Date);
-                if (day != null) day.AppSwitches++;
+                if (day != null)
+                {
+                    day.AppSwitches++;
+                    // 窗口切换是可见数据变化:让 Dashboard 的脏标记刷新立即生效。
+                    StatsRevision.Bump();
+                }
             }
             _previous = _pending; _previousTime = now; _previousActive = active;
         }

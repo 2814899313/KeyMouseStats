@@ -19,6 +19,7 @@ using Kms.App.Widgets;
 using Kms.Core.Apps;
 using Kms.Storage.Apps;
 using Kms.Core;
+using Kms.Core.Model;
 using Kms.Core.Time;
 using Kms.Render.Theming;
 using Kms.Render.Tokens;
@@ -64,6 +65,16 @@ public sealed partial class ShellView : UserControl
     private int _current;
     private TimeScope _lastScope;
     private bool _compactSidebar;
+    private Window? _hostWindow;
+    private bool _liveSchedulerRunning;
+    private bool _isAttached;
+    private long _lastRenderedRevision;
+
+    public long LastRenderedRevision => _lastRenderedRevision;
+
+    public int LiveRefreshCount { get; private set; }
+
+    internal Control? ActivePage => _pageLayout.Child;
 
     public ShellView() : this((InputService?)null)
     {
@@ -151,13 +162,8 @@ public sealed partial class ShellView : UserControl
         _viewModel.AppFilterChanged += OnAppFilterChanged;
         _viewModel.Categories.Changed += OnCategoriesChanged;
 
-        _liveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _liveTimer.Tick += (_, _) =>
-        {
-            _viewModel.RefreshTimeScope();
-            UpdateStatus();
-        };
-        _liveTimer.Start();
+        _liveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
+        _liveTimer.Tick += (_, _) => RefreshLiveIfNeeded(force: false);
     }
 
     private void BuildNavigation()
@@ -1162,8 +1168,137 @@ public sealed partial class ShellView : UserControl
         };
         _pageLayout.Child = null;
         _pageLayout.Child = page;
+        if (page is ILivePage livePage)
+        {
+            _lastRenderedRevision = StatsRevision.Value;
+            livePage.MarkRendered(_lastRenderedRevision);
+        }
+        else
+        {
+            _lastRenderedRevision = StatsRevision.Value;
+        }
         ApplyPageScale();
         UpdateBackdrop(index);
+    }
+
+    private void RefreshLiveIfNeeded(bool force)
+    {
+        if (!IsLiveSurfaceVisible())
+        {
+            return;
+        }
+
+        // This is the only periodic range calculation. It is cheap and also
+        // advances Today/ThisWeek/ThisMonth over midnight without disk I/O.
+        _viewModel.RefreshTimeScope();
+        long revision = StatsRevision.Value;
+        if (!force && revision == _lastRenderedRevision)
+        {
+            return;
+        }
+
+        if (_pageLayout.Child is not ILivePage page || !page.ContainsLiveToday)
+        {
+            _lastRenderedRevision = revision;
+            return;
+        }
+
+        if (!LiveRefreshPolicy.ShouldRefresh(
+                IsLiveSurfaceVisible(), page.ContainsLiveToday, _lastRenderedRevision, revision))
+        {
+            _lastRenderedRevision = revision;
+            return;
+        }
+
+        if (revision <= page.LastRenderedRevision)
+        {
+            _lastRenderedRevision = page.LastRenderedRevision;
+            return;
+        }
+
+        if (page.RefreshLive(revision))
+        {
+            _lastRenderedRevision = revision;
+            LiveRefreshCount++;
+            UpdateStatus();
+        }
+        else
+        {
+            page.MarkRendered(revision);
+            _lastRenderedRevision = revision;
+        }
+    }
+
+    private bool IsLiveSurfaceVisible()
+    {
+        if (_hostWindow is null)
+        {
+            return IsVisible;
+        }
+
+        return LiveRefreshPolicy.ShouldRun(
+            _isAttached,
+            IsVisible && _hostWindow.IsVisible,
+            _hostWindow.WindowState,
+            _hostWindow.IsActive);
+    }
+
+    internal bool RefreshLiveForTest() => RefreshLiveIfNeededForTest();
+
+    private bool RefreshLiveIfNeededForTest()
+    {
+        int before = LiveRefreshCount;
+        RefreshLiveIfNeeded(force: false);
+        return LiveRefreshCount != before;
+    }
+
+    private void UpdateLiveScheduler()
+    {
+        bool shouldRun = IsLiveSurfaceVisible();
+        if (shouldRun == _liveSchedulerRunning)
+        {
+            return;
+        }
+
+        _liveSchedulerRunning = shouldRun;
+        if (shouldRun)
+        {
+            _liveTimer.Start();
+            RefreshLiveIfNeeded(force: true);
+        }
+        else
+        {
+            _liveTimer.Stop();
+        }
+    }
+
+    private void OnHostActivated(object? sender, EventArgs e)
+    {
+        UpdateLiveScheduler();
+        RefreshLiveIfNeeded(force: true);
+    }
+
+    private void OnHostDeactivated(object? sender, EventArgs e) => UpdateLiveScheduler();
+
+    private void OnHostPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        _ = e;
+        UpdateLiveScheduler();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _isAttached = true;
+        _hostWindow = TopLevel.GetTopLevel(this) as Window;
+        if (_hostWindow is not null)
+        {
+            _hostWindow.Activated += OnHostActivated;
+            _hostWindow.Deactivated += OnHostDeactivated;
+            _hostWindow.PropertyChanged += OnHostPropertyChanged;
+        }
+
+        UpdateLiveScheduler();
     }
 
     private string PageSubtitle(int index, AppFilterScope filter, AppScopeSet appScope)
@@ -1200,13 +1335,22 @@ public sealed partial class ShellView : UserControl
             && service.Status.StartsWith("实时采集", StringComparison.Ordinal);
         ThemeTokens theme = ThemeManager.Current;
         LiveDot.Fill = new SolidColorBrush(live ? theme.Green : theme.Red);
-        string version = string.IsNullOrWhiteSpace(BuildInfo.Version) ? "4.2.0" : BuildInfo.Version;
+        string version = string.IsNullOrWhiteSpace(BuildInfo.Version) ? "4.3.0-pre" : BuildInfo.Version;
         Footer.Text = $"{version} · {_viewModel.Range.Label} · 本地记录 {_loaded.Data.History.Count} 天";
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _isAttached = false;
         _liveTimer.Stop();
+        _liveSchedulerRunning = false;
+        if (_hostWindow is not null)
+        {
+            _hostWindow.Activated -= OnHostActivated;
+            _hostWindow.Deactivated -= OnHostDeactivated;
+            _hostWindow.PropertyChanged -= OnHostPropertyChanged;
+            _hostWindow = null;
+        }
         _viewModel.TimeScopeChanged -= OnTimeScopeChanged;
         _viewModel.AppFilterChanged -= OnAppFilterChanged;
         _viewModel.Categories.Changed -= OnCategoriesChanged;

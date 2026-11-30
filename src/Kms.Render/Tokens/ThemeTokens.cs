@@ -39,4 +39,25 @@ public sealed record ThemeTokens(
     IReadOnlyList<Color> HeatStops)
 {
     public Typography Typography { get; init; } = Typography.Default;
+
+    public CardSurface Surface { get; init; }
+    public ChartFinish ChartFinish { get; init; }
+    public CardMaterialTokens? CardMaterial { get; init; }
+
+    /// <summary>从当前主题派生材质层次，兼容原画、自定义与浅色主题。</summary>
+    public CardMaterialTokens Material => CardMaterial ?? new(
+        ColorMath.Mix(Card, Raised, 0.28),
+        ColorMath.Mix(Card, Background, 0.24),
+        ColorMath.Mix(Card, Text, 0.21),
+        ColorMath.Mix(Card, Text, 0.055),
+        ColorMath.Mix(Card, Background, 0.55),
+        ColorMath.Mix(Card, Background, 0.48));
 }
+
+public sealed record CardMaterialTokens(
+    Color SurfaceTop,
+    Color SurfaceBottom,
+    Color TopEdge,
+    Color SideEdge,
+    Color BottomEdge,
+    Color Track);

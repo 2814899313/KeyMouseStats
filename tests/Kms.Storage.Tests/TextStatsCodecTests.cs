@@ -5,6 +5,31 @@ namespace Kms.Storage.Tests;
 
 public sealed class TextStatsCodecTests
 {
+    [Fact]
+    public void SaveThenLoad_PreservesExactInputGroupsSeparateFromLegacyAppGroups()
+    {
+        StatsData source = new();
+        DayRecord day = source.GetOrCreate(new DateTime(2026, 11, 29));
+        AppUsage app = new()
+        {
+            ProcessPath = @"C:\Apps\editor.exe",
+            Title = "document.txt",
+            Keys = 42
+        };
+        app.HasKeyGroups = true;
+        app.KeyGroups[0] = 42; // legacy movement-group data, not office key groups.
+        day.Apps[app.Id] = app;
+        day.AppInputGroups[app.ProcessPath] = [20, 5, 7, 4, 3, 3];
+
+        string saved = TextStatsCodec.Save(source);
+        StatsData loaded = TextStatsCodec.Load(saved);
+        DayRecord restored = loaded.History["2026-11-29"];
+
+        Assert.Equal(new long[] { 20, 5, 7, 4, 3, 3 }, restored.AppInputGroups[app.ProcessPath]);
+        Assert.Equal(new long[] { 42, 0, 0, 0, 0, 0 }, restored.Apps[app.Id].KeyGroups);
+        Assert.Contains("app_input_groups_v1=", saved, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("v13-text-current.txt")]
     [InlineData("v13-synthetic.txt")]

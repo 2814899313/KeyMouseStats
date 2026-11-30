@@ -10,14 +10,14 @@ using Kms.Core.Time;
 namespace Kms.App.Pages;
 
 /// <summary>小时分布：全局范围内的 24 小时聚合柱、可点选小时详情与活动带。</summary>
-public sealed class HoursPage : UserControl
+public sealed class HoursPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.HourlyPageId;
 
     private readonly StatsData _data;
     private readonly TimeScopeRange _scope;
     private readonly AppPageContext _appContext;
-    private readonly HourlyWidgetModel _model;
+    private HourlyWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
@@ -25,6 +25,14 @@ public sealed class HoursPage : UserControl
     private readonly Grid _root;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    internal HourlyWidgetModel Model => _model;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public HoursPage(
         StatsData data,
@@ -118,4 +126,27 @@ public sealed class HoursPage : UserControl
         _root.RowSpacing = compact ? 5 : tall ? 14 : 10;
         _editor.Spacing = compact ? 6 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        int metric = _model.Metric;
+        int selectedHour = _model.SelectedHour;
+        _model = new HourlyWidgetModel(_data, _scope, _appContext)
+        {
+            Metric = metric,
+            SelectedHour = selectedHour
+        };
+        _models.Clear();
+        _editor.RefreshLive();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

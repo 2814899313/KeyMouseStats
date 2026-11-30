@@ -1,11 +1,12 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Avalonia.Media;
 
 namespace Kms.Render.Tokens;
 
 /// <summary>13 套内置主题。唯一真源是嵌入的 <c>Tokens/themes.json</c>。</summary>
-public static class ThemeCatalog
+public static partial class ThemeCatalog
 {
     private const string ResourceName = "Kms.Render.Tokens.themes.json";
 
@@ -30,9 +31,7 @@ public static class ThemeCatalog
         using Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName)
             ?? throw new InvalidOperationException($"缺少嵌入资源 {ResourceName}");
 
-        ThemeDto[]? dtos = JsonSerializer.Deserialize<ThemeDto[]>(
-            stream,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        ThemeDto[]? dtos = JsonSerializer.Deserialize(stream, ThemeJsonContext.Default.ThemeDtoArray);
 
         if (dtos is null || dtos.Length != 13)
         {
@@ -100,4 +99,8 @@ public static class ThemeCatalog
         public string? Sidebar { get; set; }
         public string[]? Heat { get; set; }
     }
+
+    [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(ThemeDto[]))]
+    private partial class ThemeJsonContext : JsonSerializerContext;
 }

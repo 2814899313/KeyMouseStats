@@ -121,8 +121,7 @@ internal sealed class FocusPillWindow : OverlayWindow
         }
         if (Screens.Primary is { } screen)
         {
-            PixelRect area = screen.WorkingArea;
-            Position = new PixelPoint(area.X + 24, area.Y + 24);
+            PlaceOnScreen(new PixelPoint(screen.WorkingArea.X + 24, screen.WorkingArea.Y + 24));
         }
     }
 

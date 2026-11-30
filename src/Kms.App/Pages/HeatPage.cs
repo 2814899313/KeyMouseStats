@@ -10,7 +10,7 @@ using Kms.Core.Time;
 namespace Kms.App.Pages;
 
 /// <summary>热区：全局范围点击格聚合、三通道筛选、九宫格与通道构成。</summary>
-public sealed class HeatPage : UserControl
+public sealed class HeatPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.HeatmapPageId;
 
@@ -19,7 +19,7 @@ public sealed class HeatPage : UserControl
     private readonly string _title;
     private readonly string _subtitle;
     private readonly AppPageContext _appContext;
-    private readonly HeatWidgetModel _model;
+    private HeatWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
@@ -28,6 +28,12 @@ public sealed class HeatPage : UserControl
     private readonly Grid _root;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public HeatPage(
         StatsData data,
@@ -179,4 +185,33 @@ public sealed class HeatPage : UserControl
         _root.RowSpacing = compact ? 5 : tall ? 14 : 10;
         _editor.Spacing = compact ? 6 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        int channel = _model.Channel;
+        int focusedScreen = _model.FocusedScreen;
+        bool cloud = _model.Cloud;
+        _model = new HeatWidgetModel(_data, _scope, _appContext);
+        _model.SetChannel(channel);
+        _model.SetFocusedScreen(focusedScreen);
+        if (cloud)
+        {
+            _model.ToggleCloud();
+        }
+
+        _models.Clear();
+        _editor.RefreshLive();
+        _headerHost.Content = BuildHeader();
+        BuildFilters();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
@@ -11,7 +12,7 @@ namespace Kms.App.Diagnostics;
 /// --bench-ui：自动翻 9 页并强制重绘，记录真实合成器的帧间隔，输出 JSON。
 /// 不启动 InputService（不挂钩子），因此可以与正在运行的采集实例并存。
 /// </summary>
-internal static class UiBenchmark
+internal static partial class UiBenchmark
 {
     private const double PageSeconds = 2.0;
     private const double TotalSeconds = 18.0;
@@ -51,7 +52,7 @@ internal static class UiBenchmark
                 }).ToArray()
             };
             string path = Path.Combine(Path.GetTempPath(), "kms-v4-bench.json");
-            File.WriteAllText(path, JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(path, JsonSerializer.Serialize(result, BenchJsonContext.Default.BenchResult));
             beforeShutdown?.Invoke();
             desktop.Shutdown();
         }
@@ -163,4 +164,8 @@ internal static class UiBenchmark
         public double MaxMs { get; set; }
         public double AvgFps { get; set; }
     }
+
+    [JsonSourceGenerationOptions(WriteIndented = true)]
+    [JsonSerializable(typeof(BenchResult))]
+    private partial class BenchJsonContext : JsonSerializerContext;
 }

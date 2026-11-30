@@ -964,36 +964,26 @@ namespace KeyMouseStats
         {
             string id = EffectiveSkinId(pageIndex);
             if (string.IsNullOrEmpty(id) || bounds.Width <= 0 || bounds.Height <= 0) return false;
-            Matrix transform = g.Transform;
-            float scaleX = Math.Abs(transform.Elements[0]);
-            float scaleY = Math.Abs(transform.Elements[3]);
-            if (scaleX <= 0f) scaleX = 1f;
-            if (scaleY <= 0f) scaleY = 1f;
-            int width = (int)Math.Round(bounds.Width * scaleX);
-            int height = (int)Math.Round(bounds.Height * scaleY);
+            Rectangle destination;
+            float scaleX;
+            bool axisAligned;
+            ThemePixelCopy.GetDestination(g, bounds, out destination, out scaleX, out axisAligned);
+            int width = destination.Width;
+            int height = destination.Height;
             int dim = EffectiveDim(pageIndex);
             string key = BuildCompositeKey(id, width, height, dim, scaleX);
             lock (PaintGate)
             {
                 CompositeEntry entry = FindCompositeLocked(key);
                 if (entry == null) return false;
-                RectangleF visible = RectangleF.Intersect(g.ClipBounds, bounds);
-                if (visible.Width <= 0f || visible.Height <= 0f) return true;
-                int destX = (int)Math.Round(visible.X * scaleX);
-                int destY = (int)Math.Round(visible.Y * scaleY);
-                int srcX = (int)Math.Round((visible.X - bounds.X) * scaleX);
-                int srcY = (int)Math.Round((visible.Y - bounds.Y) * scaleY);
-                int copyW = Math.Min((int)Math.Round(visible.Width * scaleX), entry.Bitmap.Width - srcX);
-                int copyH = Math.Min((int)Math.Round(visible.Height * scaleY), entry.Bitmap.Height - srcY);
-                if (copyW <= 0 || copyH <= 0) return true;
-                GraphicsState state = g.Save();
-                g.ResetTransform();
-                if (srcX == 0 && srcY == 0 && copyW == entry.Bitmap.Width && copyH == entry.Bitmap.Height)
-                    g.DrawImageUnscaled(entry.Bitmap, 0, 0);
+                if (!g.IsVisible(bounds)) return true;
+                if (axisAligned)
+                    ThemePixelCopy.Draw(g, entry.Bitmap, destination.Location);
                 else
-                    g.DrawImage(entry.Bitmap, new Rectangle(destX, destY, copyW, copyH),
-                        srcX, srcY, copyW, copyH, GraphicsUnit.Pixel);
-                g.Restore(state);
+                    // A rotated, reflected or sheared world transform cannot use the device-axis
+                    // cache-copy shortcut. Keep the caller's transform and clip for this fallback.
+                    g.DrawImage(entry.Bitmap, Rectangle.Round(bounds), 0, 0,
+                        entry.Bitmap.Width, entry.Bitmap.Height, GraphicsUnit.Pixel);
                 return true;
             }
         }

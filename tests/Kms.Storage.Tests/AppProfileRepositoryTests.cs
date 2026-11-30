@@ -38,6 +38,9 @@ public sealed class AppProfileRepositoryTests
 
             Assert.Equal("app:c:\\old\\goink.exe", query.Filter.CacheKey);
             Assert.Equal(10, snapshot.Totals.Keys);
+            Assert.Equal(15, snapshot.Hours.Sum(static bucket => bucket.Keys));
+            Assert.Equal(2, snapshot.DatedHours.Count);
+            Assert.All(snapshot.DatedHours, bucket => Assert.Equal(Day1, bucket.Date));
             Assert.Equal(2, snapshot.Totals.Clicks);
             Assert.Equal(1, snapshot.Totals.Left);
             Assert.Equal(1, snapshot.Totals.Right);

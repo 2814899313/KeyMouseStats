@@ -194,6 +194,7 @@ public static class SqliteStatsReader
         ReadDailyKey(connection, data);
         ReadClickGrid(connection, data);
         ReadWindowDaily(connection, data);
+        ReadAppInputGroups(connection, data);
         ReadMonthArchive(connection, data);
         ReadMonthArchiveApp(connection, data);
         ReadAppRules(connection, data);
@@ -374,6 +375,39 @@ public static class SqliteStatsReader
             {
                 app.KeyGroups[group] += ReadInt64(reader, 7 + group);
             }
+        }
+    }
+
+    private static void ReadAppInputGroups(SqliteConnection connection, StatsData data)
+    {
+        using SqliteCommand check = connection.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('app_dim','daily_app_key_agg');";
+        if (Convert.ToInt32(check.ExecuteScalar(), CultureInfo.InvariantCulture) != 2)
+        {
+            return; // v1 档案没有 VK 分桶，不从游戏分组猜测办公指纹。
+        }
+
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT k.day, COALESCE(NULLIF(a.canonical_path,''),a.app_key), k.vk, SUM(k.cnt) " +
+            "FROM daily_app_key_agg k JOIN app_dim a ON a.app_uid=k.app_uid " +
+            "GROUP BY k.day, a.app_uid, k.vk;";
+        using SqliteDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!data.History.TryGetValue(ReadText(reader, 0), out DayRecord? day))
+            {
+                continue;
+            }
+
+            string path = ReadText(reader, 1);
+            if (!day.AppInputGroups.TryGetValue(path, out long[]? groups))
+            {
+                groups = new long[Kms.Core.Stats.InputKeyGroups.Count];
+                day.AppInputGroups[path] = groups;
+            }
+
+            groups[Kms.Core.Stats.InputKeyGroups.Classify(reader.GetInt32(2))] += ReadInt64(reader, 3);
         }
     }
 

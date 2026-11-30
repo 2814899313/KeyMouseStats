@@ -494,6 +494,7 @@ namespace KeyMouseStats
                 }
                 using(SolidBrush brush=new SolidBrush(key.Scan==0?Csub:HeatInk(fill))) keyGraphics.DrawString(key.Label,font,brush,labelRect,center);
             }
+            _keyboardHoverIndex.Build(_keyboardHoverRects);
             if(ThemeArt.Active)
             {
                 if(keyGraphics!=null)keyGraphics.Dispose();

@@ -1,11 +1,15 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Kms.App.Pages;
 using Kms.App.Widgets;
+using Kms.Render.Tokens;
+using Avalonia.Interactivity;
 
 namespace Kms.App.Layout;
 
@@ -37,6 +41,12 @@ public sealed class BentoPageEditor : UserControl
     private readonly TextBlock _catalogPageText;
     private readonly Flyout _presetFlyout;
     private readonly StackPanel _presetItems = new() { Spacing = 3 };
+    private readonly RadioButton _presetAllPages = new()
+    {
+        Content = "一键套用到全部页面",
+        GroupName = "preset-scope",
+        FontSize = 10.5
+    };
     private readonly Border _drawer;
     private readonly ContentControl _drawerHost = new();
     private readonly StackPanel _drawerPanel = new() { Spacing = 8 };
@@ -49,6 +59,10 @@ public sealed class BentoPageEditor : UserControl
     private readonly DispatcherTimer _toastTimer;
     private readonly List<Button> _entryButtons = [];
     private readonly List<(string Label, string Id)> _categoryOptions;
+    private readonly WidgetStyleClipboard _styleClipboard;
+    private readonly WidgetStyleInspector _styleInspector;
+    private readonly Border _inspectorOverlay;
+    private string? _selectedModuleId;
 
     private IReadOnlyDictionary<string, BuiltWidget> _built = new Dictionary<string, BuiltWidget>(StringComparer.Ordinal);
     private List<WidgetPlacement> _working = [];
@@ -56,11 +70,13 @@ public sealed class BentoPageEditor : UserControl
     private PageLayoutConfig? _alternateLayout;
     private WidgetContext? _alternateContext;
     private bool _isEditMode;
+    private string? _pendingStyleId;
     private bool _canEdit = true;
     private bool _showingDrawer;
     private string _drawerCategory = "";
     private string _drawerQuery = "";
     private int _drawerPage;
+    private readonly Dictionary<string, string> _catalogVariants = new(StringComparer.Ordinal);
     private string? _dragModuleId;
     private string? _catalogDragModuleId;
     private WidgetSpan _catalogDragSpan;
@@ -70,7 +86,8 @@ public sealed class BentoPageEditor : UserControl
     public BentoPageEditor(
         string pageId,
         LayoutConfigService layouts,
-        Func<WidgetContext> contextFactory)
+        Func<WidgetContext> contextFactory,
+        WidgetStyleClipboard? styleClipboard = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pageId);
         ArgumentNullException.ThrowIfNull(layouts);
@@ -80,6 +97,7 @@ public sealed class BentoPageEditor : UserControl
         _ownerPage = PageIds.Parse(pageId);
         _layouts = layouts;
         _contextFactory = contextFactory;
+        _styleClipboard = styleClipboard ?? WidgetStyleClipboard.Shared;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
         ClipToBounds = true;
@@ -130,7 +148,7 @@ public sealed class BentoPageEditor : UserControl
         {
             Content = new Border
             {
-                MinWidth = 252,
+                Width = 350,
                 Padding = new Thickness(8),
                 CornerRadius = new CornerRadius(10),
                 Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Card, 0.98)),
@@ -223,6 +241,16 @@ public sealed class BentoPageEditor : UserControl
         _overlay.Children.Add(_ghostLayer);
         _overlay.Children.Add(_toast);
         _overlay.Children.Add(_drawer);
+        _styleInspector = new WidgetStyleInspector(this);
+        _inspectorOverlay = new Border
+        {
+            IsVisible = false, Width = 318, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Stretch, Padding = new Thickness(12),
+            CornerRadius = new CornerRadius(12), Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Card, 0.98)),
+            BorderBrush = PageKit.Brush(PageKit.Alpha(PageKit.T.Accent, 0.4)), BorderThickness = new Thickness(1),
+            BoxShadow = PageKit.Shadow(20, 6, 0.18), Child = _styleInspector
+        };
+        _overlay.Children.Add(_inspectorOverlay);
         _surface.RowDefinitions = new RowDefinitions("Auto,*");
         _surface.Children.Add(_toolbar);
         _surface.Children.Add(_grid);
@@ -256,6 +284,91 @@ public sealed class BentoPageEditor : UserControl
     }
 
     public IReadOnlyDictionary<string, BuiltWidget> Built => _built;
+
+    public string? SelectedModuleId => _selectedModuleId;
+
+    public bool TrySelectCard(string moduleId)
+    {
+        if (!_isEditMode || !_built.ContainsKey(moduleId)) return false;
+        CloseDrawer();
+        _selectedModuleId = moduleId;
+        RefreshInspector();
+        return true;
+    }
+
+    public void CloseStyleInspector()
+    {
+        _selectedModuleId = null;
+        _inspectorOverlay.IsVisible = false;
+        foreach (BuiltWidget widget in _built.Values) widget.Frame.SetSelected(false);
+    }
+
+    public bool TrySetStyle(string moduleId, WidgetStyleOverride? style)
+    {
+        if (!_isEditMode || !_built.TryGetValue(moduleId, out BuiltWidget? built)) return false;
+        if (style is not null && !style.TryNormalize(out style))
+        {
+            ShowToast("强调色格式不正确，请输入 #RGB 或 #RRGGBB。");
+            return false;
+        }
+        built.Placement.Style = style is null ? null : style with { };
+        RefreshCard(built);
+        RefreshInspector();
+        Rebuilt?.Invoke();
+        return true;
+    }
+
+    public bool CopyStyle(string moduleId)
+    {
+        if (!_isEditMode || !_built.TryGetValue(moduleId, out BuiltWidget? built)) return false;
+        _styleClipboard.Copy(built.Placement.Style);
+        RefreshInspector();
+        ShowToast("已复制当前卡片样式，可在其他卡片或页面粘贴。");
+        return true;
+    }
+
+    public bool PasteStyle(string moduleId) => _styleClipboard.HasValue && TrySetStyle(moduleId, _styleClipboard.Style);
+
+    public int ApplyStyleToSimilar(string moduleId)
+    {
+        if (!_isEditMode || !_built.TryGetValue(moduleId, out BuiltWidget? source)) return 0;
+        int count = 0;
+        foreach (BuiltWidget target in _built.Values)
+        {
+            if (!WidgetStyleClipboard.IsSameType(source.Placement, target.Placement)) continue;
+            target.Placement.Style = source.Placement.Style is { } style ? style with { } : null;
+            RefreshCard(target);
+            count++;
+        }
+        RefreshInspector();
+        ShowToast($"已同步到当前页 {count} 张同类卡片，保存后生效。");
+        Rebuilt?.Invoke();
+        return count;
+    }
+
+    private void RefreshInspector()
+    {
+        if (_selectedModuleId is not null && !_built.ContainsKey(_selectedModuleId)) _selectedModuleId = null;
+        bool visible = _isEditMode && _selectedModuleId is not null && _built.ContainsKey(_selectedModuleId);
+        _inspectorOverlay.IsVisible = visible;
+        foreach (BuiltWidget widget in _built.Values)
+            widget.Frame.SetSelected(visible && widget.Placement.ModuleId == _selectedModuleId);
+        if (visible) _styleInspector.Bind(_built[_selectedModuleId!], _styleClipboard.HasValue);
+    }
+
+    private void RefreshCard(BuiltWidget built)
+    {
+        WidgetPlacement placement = built.Placement;
+        WidgetContext context = _contextFactory().WithRequestReload(Rebuild).WithStyle(placement.Style)
+            .WithVariant(placement.VariantId ?? built.Descriptor.DefaultVariantId)
+            .WithSpan(new WidgetSpan(placement.ColSpan, placement.RowSpan));
+        context.Live?.Unregister(built.View.Content);
+        WidgetView view = BentoPageBuilder.CreateView(WidgetRegistry.Get(placement.ModuleId), context);
+        built.View = view;
+        built.Frame.ApplyTheme(context.CardTheme);
+        built.Frame.ApplyView(view);
+        built.Frame.SetCurrentVariant(context.VariantId);
+    }
 
     /// <summary>每次栅格重建后触发；页面可据此同步排行视图等动态引用。</summary>
     public event Action? Rebuilt;
@@ -302,6 +415,7 @@ public sealed class BentoPageEditor : UserControl
             .Select(static placement => placement.Clone())
             .ToList();
         _working = BentoLayoutMath.Clone(_committed);
+        _pendingStyleId = null;
         _isEditMode = true;
         CloseDrawer();
         UpdateEditingChrome();
@@ -318,6 +432,8 @@ public sealed class BentoPageEditor : UserControl
         }
 
         _isEditMode = false;
+        _pendingStyleId = null;
+        _saveButton.Content = "保存布局";
         _working = BentoLayoutMath.Clone(_committed);
         CloseDrawer();
         UpdateEditingChrome();
@@ -336,13 +452,27 @@ public sealed class BentoPageEditor : UserControl
         _saveButton.IsEnabled = false;
         try
         {
-            await _layouts.SavePageLayoutAsync(_pageId, _working).ConfigureAwait(true);
+            bool allPages = _pendingStyleId is not null;
+            if (_pendingStyleId is string styleId)
+            {
+                PageLayoutConfig[] pages = DefaultLayouts.CreateAll(styleId).ToArray();
+                PageLayoutConfig current = pages.Single(page => page.PageId == _pageId);
+                current.Placements = BentoLayoutMath.Clone(_working);
+                await _layouts.SavePageLayoutsAsync(pages).ConfigureAwait(true);
+            }
+            else
+            {
+                await _layouts.SavePageLayoutAsync(_pageId, _working).ConfigureAwait(true);
+            }
+
             _committed = BentoLayoutMath.Clone(_working);
+            _pendingStyleId = null;
+            _saveButton.Content = "保存布局";
             _isEditMode = false;
             CloseDrawer();
             UpdateEditingChrome();
             Rebuild();
-            ShowToast("布局已保存。");
+            ShowToast(allPages ? "已将精选风格保存到全部 9 个页面。" : "布局已保存。");
         }
         catch (Exception exception) when (exception is IOException
                                               or UnauthorizedAccessException
@@ -374,6 +504,8 @@ public sealed class BentoPageEditor : UserControl
         }
 
         _working = BentoLayoutMath.Clone(normalized.Placements);
+        _pendingStyleId = null;
+        _saveButton.Content = "保存布局";
         Rebuild();
         if (_showingDrawer)
         {
@@ -386,6 +518,8 @@ public sealed class BentoPageEditor : UserControl
     /// <summary>加载并显示当前生效的页面布局；可选恢复为可编辑状态。</summary>
     public void ShowPageLayout(bool editable = true)
     {
+        _pendingStyleId = null;
+        _saveButton.Content = "保存布局";
         _canEdit = editable;
         _alternateLayout = null;
         _alternateContext = null;
@@ -406,6 +540,8 @@ public sealed class BentoPageEditor : UserControl
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(context);
+        _pendingStyleId = null;
+        _saveButton.Content = "保存布局";
 
         _canEdit = false;
         _isEditMode = false;
@@ -436,7 +572,78 @@ public sealed class BentoPageEditor : UserControl
         ShowPageLayout(editable: false);
     }
 
-    public bool TryAddModule(string moduleId)
+    /// <summary>
+    /// Refresh only the already-built cards against the current page context.
+    /// Layout coordinates, editor state and card frames remain unchanged.
+    /// </summary>
+    public int RefreshLive()
+    {
+        if (_built.Count == 0)
+        {
+            return 0;
+        }
+
+        Dictionary<string, int[]> pageStates = new(StringComparer.Ordinal);
+        foreach (BuiltWidget existing in _built.Values)
+        {
+            pageStates[existing.Placement.ModuleId] = DescendantPagers(existing.View.Content)
+                .Select(static pager => pager.CurrentPage)
+                .ToArray();
+        }
+
+        WidgetContext baseContext = _contextFactory().WithRequestReload(Rebuild);
+        int refreshed = 0;
+        foreach (BuiltWidget built in _built.Values)
+        {
+            WidgetPlacement placement = built.Placement;
+            if (!WidgetRegistry.TryGet(placement.ModuleId, out IStatWidgetModule module))
+            {
+                continue;
+            }
+
+            WidgetContext context = baseContext
+                .WithStyle(placement.Style)
+                .WithVariant(placement.VariantId ?? built.Descriptor.DefaultVariantId)
+                .WithSpan(new WidgetSpan(placement.ColSpan, placement.RowSpan));
+            context.Live?.Unregister(built.View.Content);
+            WidgetView view = BentoPageBuilder.CreateView(module, context);
+            built.View = view;
+            built.Frame.ApplyTheme(context.CardTheme);
+            built.Frame.ApplyView(view);
+            built.Frame.SetCurrentVariant(context.VariantId);
+            if (pageStates.TryGetValue(placement.ModuleId, out int[]? pages))
+            {
+                PageKit.PagedList[] pagers = DescendantPagers(view.Content).ToArray();
+                for (int i = 0; i < Math.Min(pagers.Length, pages.Length); i++)
+                {
+                    pagers[i].RestorePage(pages[i]);
+                }
+            }
+            refreshed++;
+        }
+
+        if (refreshed > 0)
+        {
+            Rebuilt?.Invoke();
+        }
+
+        return refreshed;
+    }
+
+    private static IEnumerable<PageKit.PagedList> DescendantPagers(Control root)
+    {
+        if (root is PageKit.PagedList pager)
+        {
+            yield return pager;
+        }
+
+        foreach (PageKit.PagedList child in root.GetLogicalDescendants().OfType<PageKit.PagedList>())
+        {
+            yield return child;
+        }
+    }
+
+    public bool TryAddModule(string moduleId, string? variantId = null)
     {
         if (!_isEditMode)
         {
@@ -466,7 +673,7 @@ public sealed class BentoPageEditor : UserControl
         updated.Add(new WidgetPlacement
         {
             ModuleId = moduleId,
-            VariantId = module.Descriptor.SupportedVariants[0],
+            VariantId = WidgetRegistry.ResolveVariant(module.Descriptor, variantId),
             Col = col,
             Row = row,
             ColSpan = span.Columns,
@@ -499,6 +706,22 @@ public sealed class BentoPageEditor : UserControl
         }
 
         return ApplyWorking(updated, "已移除模块。");
+    }
+
+    /// <summary>抽屉与卡片共用即时预览路径；只替换内容，保留栅格、页面快照和未保存状态。</summary>
+    public bool TrySetVariant(string moduleId, string variantId)
+    {
+        if (!_isEditMode || !_built.TryGetValue(moduleId, out BuiltWidget? built)
+            || !built.Descriptor.SupportedVariants.Contains(variantId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        built.Placement.VariantId = variantId;
+        RefreshCard(built);
+        RefreshInspector();
+        Rebuilt?.Invoke();
+        return true;
     }
 
     /// <summary>在 SupportedSpans 中循环，优先原位扩展，否则寻找首个可容纳空位。</summary>
@@ -567,7 +790,7 @@ public sealed class BentoPageEditor : UserControl
         return ApplyWorking(updated, "卡片位置已更新。");
     }
 
-    public bool ApplyScenario(LayoutScenario scenario)
+    public bool ApplyScenario(LayoutScenario scenario, bool allPages = false)
     {
         ArgumentNullException.ThrowIfNull(scenario);
         if (!_isEditMode)
@@ -576,6 +799,13 @@ public sealed class BentoPageEditor : UserControl
         }
 
         PageLayoutConfig layout = scenario.Create();
+        if (!string.Equals(layout.PageId, _pageId, StringComparison.Ordinal)
+            || (allPages && !LayoutScenarios.Styles.Any(style => style.Id == scenario.Id)))
+        {
+            ShowToast("该预设不属于当前页面或官方风格目录。");
+            return false;
+        }
+
         if (!LayoutValidation.TryNormalize(layout, out PageLayoutConfig normalized, out string? error))
         {
             ShowToast(error ?? "场景布局不合法。");
@@ -583,13 +813,17 @@ public sealed class BentoPageEditor : UserControl
         }
 
         _working = BentoLayoutMath.Clone(normalized.Placements);
+        _pendingStyleId = allPages ? scenario.Id : null;
+        _saveButton.Content = allPages ? "保存全部 9 页" : "保存布局";
         Rebuild();
         if (_showingDrawer)
         {
             RefreshCatalog();
         }
 
-        ShowToast($"已套用「{scenario.Name}」，保存后生效。");
+        ShowToast(allPages
+            ? $"已预览「{scenario.Name}」，保存将套用全部 9 页，取消可撤回。"
+            : $"已套用「{scenario.Name}」，保存后生效。");
         return true;
     }
 
@@ -633,14 +867,19 @@ public sealed class BentoPageEditor : UserControl
             foreach (BuiltWidget built in _built.Values)
             {
                 WidgetPlacement placement = built.Placement;
+                built.Frame.ShowVariantSelector = false;
+                built.Frame.IsEditing = true;
                 built.Frame.AttachEditorControls(
                     new WidgetSpan(placement.ColSpan, placement.RowSpan),
                     () => TryCycleSpan(placement.ModuleId),
-                    () => TryRemoveModule(placement.ModuleId));
+                    () => TryRemoveModule(placement.ModuleId),
+                    () => TrySelectCard(placement.ModuleId));
+                built.Frame.AddHandler(PointerPressedEvent, (_, _) => TrySelectCard(placement.ModuleId), RoutingStrategies.Tunnel);
                 AttachDrag(built.Frame.DragHandle, placement.ModuleId);
             }
         }
 
+        RefreshInspector();
         Rebuilt?.Invoke();
     }
 
@@ -699,6 +938,19 @@ public sealed class BentoPageEditor : UserControl
     private void BuildPresetItems()
     {
         _presetItems.Children.Clear();
+        _presetItems.Children.Add(PageKit.Label("官方精选 · 6 种风格 × 9 页", 12, PageKit.T.Text, FontWeight.SemiBold));
+        _presetItems.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            Margin = new Thickness(0, 4, 0, 3),
+            Children =
+            {
+                new RadioButton { Content = "套用到当前页", GroupName = "preset-scope", IsChecked = true, FontSize = 10.5 },
+                _presetAllPages
+            }
+        });
+        _presetItems.Children.Add(PageKit.Muted("选择风格后预览，保存生效；取消可撤回。", 9));
         foreach (LayoutScenario scenario in LayoutScenarios.ForPage(_pageId))
         {
             LayoutScenario captured = scenario;
@@ -715,15 +967,36 @@ public sealed class BentoPageEditor : UserControl
                     Spacing = 1,
                     Children =
                     {
-                        PageKit.Label(captured.Name, 10.5, PageKit.T.Text, FontWeight.SemiBold),
-                        PageKit.Muted(captured.Description, 8.8)
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 8,
+                            Children =
+                            {
+                                PageKit.Label(captured.Name, 10.5, PageKit.T.Text, FontWeight.SemiBold),
+                                new Border
+                                {
+                                    CornerRadius = new CornerRadius(4),
+                                    Padding = new Thickness(5, 1),
+                                    Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Accent, 0.12)),
+                                    Child = PageKit.Label(captured.Badge, 8.5, PageKit.T.Accent)
+                                }
+                            }
+                        },
+                        new TextBlock
+                        {
+                            Text = captured.Description,
+                            FontSize = 8.8,
+                            Foreground = PageKit.Brush(PageKit.T.Muted),
+                            TextWrapping = TextWrapping.Wrap
+                        }
                     }
                 }
             };
             item.Click += (_, _) =>
             {
                 _presetFlyout.Hide();
-                ApplyScenario(captured);
+                ApplyScenario(captured, _presetAllPages.IsChecked == true);
             };
             _presetItems.Children.Add(item);
         }
@@ -774,6 +1047,7 @@ public sealed class BentoPageEditor : UserControl
 
     private void ToggleDrawer()
     {
+        CloseStyleInspector();
         if (_showingDrawer)
         {
             CloseDrawer();
@@ -801,9 +1075,11 @@ public sealed class BentoPageEditor : UserControl
         get
         {
             int count = FilteredModules().Count;
-            return Math.Max(1, (count + 6) / 7);
+            return Math.Max(1, (count + CatalogPageSize - 1) / CatalogPageSize);
         }
     }
+
+    private int CatalogPageSize => Math.Clamp((int)((Bounds.Height - 180) / 132), 1, 4);
 
     /// <summary>只保留当前页实际出现的分类，避免抽屉里出现空分类。</summary>
     private List<(string Label, string Id)> BuildCategoryOptions()
@@ -844,6 +1120,8 @@ public sealed class BentoPageEditor : UserControl
             modules = modules.Where(descriptor =>
                 descriptor.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || descriptor.ModuleId.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || descriptor.Variants.Any(variant => variant.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || variant.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
                 || CategoryLabel(descriptor.Category).Contains(query, StringComparison.OrdinalIgnoreCase));
         }
 
@@ -861,11 +1139,11 @@ public sealed class BentoPageEditor : UserControl
         }
 
         List<WidgetDescriptor> modules = FilteredModules();
-        int pageCount = Math.Max(1, (modules.Count + 6) / 7);
+        int pageCount = Math.Max(1, (modules.Count + CatalogPageSize - 1) / CatalogPageSize);
         _drawerPage = Math.Clamp(_drawerPage, 0, pageCount - 1);
         _catalogBody.Children.Clear();
-        int start = _drawerPage * 7;
-        for (int i = start; i < Math.Min(modules.Count, start + 7); i++)
+        int start = _drawerPage * CatalogPageSize;
+        for (int i = start; i < Math.Min(modules.Count, start + CatalogPageSize); i++)
         {
             _catalogBody.Children.Add(CatalogRow(modules[i]));
         }
@@ -906,6 +1184,52 @@ public sealed class BentoPageEditor : UserControl
                 ? $"已在页面 · {descriptor.ModuleId}"
                 : $"{CategoryLabel(descriptor.Category)} · {descriptor.ModuleId} · {descriptor.DefaultSpan}",
             8.2));
+        string current = _working.FirstOrDefault(placement => placement.ModuleId == descriptor.ModuleId)?.VariantId
+            ?? _catalogVariants.GetValueOrDefault(descriptor.ModuleId) ?? descriptor.DefaultVariantId;
+        WidgetVariantDescriptor selected = descriptor.Variants.First(variant => variant.VariantId == current);
+        if (descriptor.Variants.Count > 1)
+        {
+            ContentControl preview = new()
+            {
+                Height = 58,
+                ClipToBounds = true,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch
+            };
+            preview.Content = CatalogPreview(descriptor, selected);
+            TextBlock description = PageKit.Muted(WidgetVariantCatalog.DescribeForSelector(selected), 8);
+            description.MaxWidth = 246;
+            description.TextWrapping = TextWrapping.Wrap;
+            description.MaxLines = 2;
+            description.TextTrimming = TextTrimming.CharacterEllipsis;
+            ComboBox variants = new()
+            {
+                Name = "catalog-variant-" + descriptor.ModuleId,
+                ItemsSource = descriptor.Variants,
+                SelectedItem = selected,
+                ItemTemplate = new FuncDataTemplate<WidgetVariantDescriptor>((variant, _) => new TextBlock { Text = variant.DisplayName }),
+                FontSize = 9,
+                Height = 24,
+                Padding = new Thickness(5, 0),
+                Margin = new Thickness(0, 3, 0, 2),
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            variants.SelectionChanged += (_, _) =>
+            {
+                if (variants.SelectedItem is WidgetVariantDescriptor variant)
+                {
+                    _catalogVariants[descriptor.ModuleId] = variant.VariantId;
+                    description.Text = WidgetVariantCatalog.DescribeForSelector(variant);
+                    ToolTip.SetTip(description, description.Text);
+                    preview.Content = CatalogPreview(descriptor, variant);
+                    _ = TrySetVariant(descriptor.ModuleId, variant.VariantId);
+                }
+            };
+            variants.Tapped += (_, e) => e.Handled = true;
+            info.Children.Add(variants);
+            info.Children.Add(description);
+            info.Children.Add(preview);
+        }
         grid.Children.Add(info);
 
         TextBlock grip = PageKit.Label("⠿", 12, PageKit.T.Muted);
@@ -934,7 +1258,7 @@ public sealed class BentoPageEditor : UserControl
         Grid.SetColumn(grip, 1);
         grid.Children.Add(grip);
         card.Child = grid;
-        card.Tapped += (_, _) => TryAddModule(descriptor.ModuleId);
+        card.Tapped += (_, _) => TryAddModule(descriptor.ModuleId, _catalogVariants.GetValueOrDefault(descriptor.ModuleId));
         card.PointerEntered += (_, _) =>
         {
             if (!present)
@@ -947,6 +1271,18 @@ public sealed class BentoPageEditor : UserControl
             card.Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Raised, present ? 0.22 : 0.5));
         };
         return card;
+    }
+
+    private Control CatalogPreview(WidgetDescriptor descriptor, WidgetVariantDescriptor variant)
+    {
+        if (!WidgetRegistry.TryGet(descriptor.ModuleId, out IStatWidgetModule module))
+        {
+            return PageKit.Empty("模块不可用");
+        }
+
+        WidgetContext context = _contextFactory().WithRequestReload(Rebuild).WithVariant(variant.VariantId)
+            .WithSpan(variant.RecommendedMinSpan);
+        return BentoPageBuilder.CreateView(module, context).Content;
     }
 
     private void UpdateCatalogDrag(PointerEventArgs e)
@@ -1132,6 +1468,7 @@ public sealed class BentoPageEditor : UserControl
 
     private void UpdateEditingChrome()
     {
+        if (!_isEditMode) CloseStyleInspector();
         _toolbar.IsVisible = _isEditMode;
         foreach (Button button in _entryButtons)
         {

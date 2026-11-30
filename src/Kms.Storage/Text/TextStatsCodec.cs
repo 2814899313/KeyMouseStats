@@ -489,6 +489,9 @@ public static class TextStatsCodec
             case "app_keys_v1":
                 V13Codecs.DecodeAppKey(cur, value);
                 break;
+            case "app_input_groups_v1":
+                V13Codecs.DecodeAppInputGroups(cur, value);
+                break;
         }
     }
 
@@ -868,6 +871,11 @@ public static class TextStatsCodec
         }
 
         foreach (string line in V13Codecs.EncodeAppKeyLines(record))
+        {
+            sb.AppendLine(line);
+        }
+
+        foreach (string line in V13Codecs.EncodeAppInputGroupLines(record))
         {
             sb.AppendLine(line);
         }

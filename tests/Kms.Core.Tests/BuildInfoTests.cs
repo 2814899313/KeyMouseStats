@@ -7,6 +7,7 @@ public sealed class BuildInfoTests
     [Fact]
     public void Version_ComesFromDirectoryBuildProps()
     {
+        Assert.Equal("4.3.0-pre", BuildInfo.Version);
         Assert.StartsWith("4.", BuildInfo.Version, StringComparison.Ordinal);
         Assert.DoesNotContain('+', BuildInfo.Version);
     }

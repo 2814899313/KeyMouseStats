@@ -690,6 +690,43 @@ public static class V13Codecs
         }
     }
 
+    /// <summary>精确 VK 输入指纹单独落盘，不复用历史游戏语义 app_keys_v1。</summary>
+    public static string[] EncodeAppInputGroupLines(DayRecord day) => day.AppInputGroups
+        .Where(static pair => pair.Key.Length > 0 && pair.Value.Any(static count => count > 0))
+        .OrderBy(static pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+        .Select(static pair => "app_input_groups_v1=" + EncodeAppKeyLine(pair.Key, pair.Value))
+        .ToArray();
+
+    public static void DecodeAppInputGroups(DayRecord day, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        string[] fields = value.Split('|');
+        if (fields.Length != 2 || !TryDecodeText(fields[0], out string path) || path.Length == 0)
+        {
+            return;
+        }
+
+        string[] encodedGroups = fields[1].Split(',');
+        if (!day.AppInputGroups.TryGetValue(path, out long[]? target))
+        {
+            target = new long[6];
+            day.AppInputGroups[path] = target;
+        }
+
+        for (int group = 0; group < Math.Min(6, encodedGroups.Length); group++)
+        {
+            if (long.TryParse(encodedGroups[group].Trim(), NumberStyles.Integer, Invariant, out long count)
+                && count > 0)
+            {
+                target[group] += count;
+            }
+        }
+    }
+
     private static string EncodeGroups(long[] groups)
     {
         StringBuilder sb = new();

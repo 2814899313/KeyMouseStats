@@ -14,7 +14,7 @@ namespace Kms.App.Pages;
 /// 本周/本月 → 周报/月报汇总，覆盖范围由全局时间服务决定。
 /// 4.1.0 起由 BentoGridPanel + LayoutConfigService 声明式驱动。
 /// </summary>
-public sealed class DayPage : UserControl
+public sealed class DayPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.DailyPageId;
 
@@ -24,7 +24,7 @@ public sealed class DayPage : UserControl
     private readonly string _title;
     private readonly string _subtitle;
     private readonly Action<DateTime>? _onDate;
-    private readonly DailyWidgetModel _model;
+    private DailyWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
@@ -34,6 +34,13 @@ public sealed class DayPage : UserControl
     private readonly Grid _root;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today)
+        && (_model.PeriodMode || _selectedDate == DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public DayPage(
         StatsData data,
@@ -175,4 +182,21 @@ public sealed class DayPage : UserControl
         _root.RowSpacing = compact ? 6 : tall ? 14 : 10;
         _editor.Spacing = compact ? 6 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        _model = new DailyWidgetModel(_data, _scope, _selectedDate, _appContext);
+        _models.Clear();
+        _editor.RefreshLive();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

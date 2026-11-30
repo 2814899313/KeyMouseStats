@@ -7,6 +7,9 @@ using Kms.App.Diagnostics;
 using Kms.App.Reports;
 using Kms.App.Widgets;
 using Kms.Core;
+using Kms.Input.Activity;
+using Kms.Core.Text;
+using Kms.Storage.Footprint;
 
 namespace Kms.App;
 
@@ -18,6 +21,7 @@ public sealed partial class App : Application
     private GameHudWindow? _hud;
     private FocusBreakToast? _toast;
     private InputService? _service;
+    private StorageFootprintService? _storageFootprint;
     private bool _exiting;
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -61,6 +65,8 @@ public sealed partial class App : Application
                 _tray = null;
                 _service?.Dispose();
                 _service = null;
+                _storageFootprint?.Dispose();
+                _storageFootprint = null;
             };
 
             MainWindow main = new(_service);
@@ -99,7 +105,13 @@ public sealed partial class App : Application
                 return;
             }
 
-            _widget = new WidgetWindow(loaded);
+            _storageFootprint = new StorageFootprintService(new StorageFootprintPaths(
+                Environment.ProcessPath ?? "", DataPaths.V4Root, RimeLog.DefaultPath));
+            _storageFootprint.Start();
+            _widget = new WidgetWindow(
+                loaded,
+                () => _service?.Apm ?? 0,
+                storageSnapshot: () => _storageFootprint?.Snapshot ?? StorageFootprintSnapshot.Empty);
             _widget.Show();
 
             _pill = new FocusPillWindow(loaded);
@@ -154,6 +166,11 @@ public sealed partial class App : Application
                             $"sink.move={_service?.CountedMovePixels ?? 0:0} " +
                             $"hook.events={_service?.HookEvents ?? 0} hook.keys={_service?.HookKeyEvents ?? 0} " +
                             $"raw.mouse={_service?.RawMousePackets ?? 0} dropped={_service?.DroppedEvents ?? 0}\n");
+                        StorageFootprintSnapshot footprint = _storageFootprint?.Snapshot ?? StorageFootprintSnapshot.Empty;
+                        File.AppendAllText(log,
+                            $"storage.measured={footprint.IsMeasured} storage.program={footprint.ProgramBytes} " +
+                            $"storage.core={footprint.CoreBytes} storage.backup={footprint.BackupBytes} " +
+                            $"storage.config={footprint.ConfigurationBytes} storage.total={footprint.TotalBytes}\n");
                         File.AppendAllText(log, "shutdown\n");
                         _exiting = true;
                         desktop.Shutdown();

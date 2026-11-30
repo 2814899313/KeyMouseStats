@@ -58,15 +58,15 @@ internal sealed class GameHudWindow : OverlayWindow
     {
         base.OnOpened(e);
         SetClickThrough(true);
-        if (Screens.Primary is { } screen)
+        if (Screens.Primary is not { } screen)
         {
-            PixelRect area = screen.WorkingArea;
-            int x = ReadSetting("hud_x", area.X + 24);
-            int y = ReadSetting("hud_y", area.Y + 24);
-            Position = new PixelPoint(
-                Math.Clamp(x, area.X, Math.Max(area.X, area.Right - (int)Width)),
-                Math.Clamp(y, area.Y, Math.Max(area.Y, area.Bottom - (int)Height)));
+            return;
         }
+
+        PixelRect area = screen.WorkingArea;
+        int x = ReadSetting("hud_x", area.X + 24);
+        int y = ReadSetting("hud_y", area.Y + 24);
+        PlaceOnScreen(new PixelPoint(x, y));
     }
 
     private int ReadSetting(string key, int fallback) =>

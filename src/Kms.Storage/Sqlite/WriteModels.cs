@@ -205,10 +205,12 @@ internal sealed class WindowAgg
     public long Middle;
     public long XClicks;
     public long Wheel;
+    public readonly long[] KeyGroups = new long[6];
     public long FirstMs;
     public long LastMs;
     public int CategoryId = WindowCategory.UnclassifiedCategory;
     public string CategorySource = CategorySources.None;
+    public string CategoryReason = "";
 
     public long Clicks => Left + Right + Middle + XClicks;
 }

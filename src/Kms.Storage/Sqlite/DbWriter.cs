@@ -599,7 +599,7 @@ public sealed class DbWriter : IDisposable
             _burst.Backspaces++;
         }
 
-        AddWindowCounters(1, 0, 0, 0, 0, 0, ms);
+        AddWindowCounters(1, 0, 0, 0, 0, 0, ms, KeyGroup(item.VkOrButton));
     }
 
     private void CountMouseDown(RawInputEvent item, long ms, int appUid)
@@ -663,6 +663,33 @@ public sealed class DbWriter : IDisposable
         AddWindowCounters(0, left, right, middle, extra, 0, ms);
     }
 
+    // Keep the storage mirror independent from Kms.Input while preserving the
+    // same six-way grouping used by CountingInputSink.
+    private static int KeyGroup(int virtualKey)
+    {
+        if (virtualKey is 65 or 68 or 83 or 87 or (>= 37 and <= 40))
+        {
+            return 0;
+        }
+
+        if (virtualKey is (>= 48 and <= 57) or (>= 96 and <= 105))
+        {
+            return 1;
+        }
+
+        if (virtualKey is 32 or 16 or 160 or 161)
+        {
+            return 2;
+        }
+
+        if (virtualKey is 17 or 18 or (>= 162 and <= 165) or 91 or 92 or (>= 112 and <= 135) or 9 or 27)
+        {
+            return 3;
+        }
+
+        return 4;
+    }
+
     /// <summary>
     /// 滚轮只记「事件次数」。输入层的 <c>WheelAccumulator</c> 按 120 结算并跨包保留余数，
     /// 但库存口径是原始事件条数——这里绝不按 <c>Delta</c> 折算。
@@ -702,7 +729,8 @@ public sealed class DbWriter : IDisposable
         long middle,
         long extra,
         long wheel,
-        long ms)
+        long ms,
+        int keyGroup = -1)
     {
         if (_session is null)
         {
@@ -721,6 +749,10 @@ public sealed class DbWriter : IDisposable
         agg.Middle += middle;
         agg.XClicks += extra;
         agg.Wheel += wheel;
+        if ((uint)keyGroup < (uint)agg.KeyGroups.Length)
+        {
+            agg.KeyGroups[keyGroup]++;
+        }
 
         if (agg.FirstMs == 0)
         {
@@ -764,6 +796,7 @@ public sealed class DbWriter : IDisposable
             ?? WindowCategory.Unclassified;
         agg.CategoryId = category.CategoryId;
         agg.CategorySource = CategorySources.Normalize(category.Source);
+        agg.CategoryReason = category.Reason ?? "";
 
         _batch.Windows[key] = agg;
         _dayWindowKeys.Add(key);
@@ -1121,8 +1154,11 @@ public sealed class DbWriter : IDisposable
                 transaction,
                 "UPDATE window_daily_agg SET keys=keys+$p0, clicks=clicks+$p1, wheel=wheel+$p2, left=left+$p3, " +
                 "right=right+$p4, middle=middle+$p5, xbuttons=xbuttons+$p6, " +
-                "first_ts_ms=CASE WHEN first_ts_ms=0 THEN $p7 ELSE first_ts_ms END, last_ts_ms=$p8 " +
-                "WHERE day=$p9 AND process_key=$p10 AND window_title=$p11;",
+                "key_g0=key_g0+$p7, key_g1=key_g1+$p8, key_g2=key_g2+$p9, " +
+                "key_g3=key_g3+$p10, key_g4=key_g4+$p11, key_g5=key_g5+$p12, " +
+                "first_ts_ms=CASE WHEN first_ts_ms=0 THEN $p13 ELSE first_ts_ms END, last_ts_ms=$p14, " +
+                "category_id=$p15, category_source=$p16, category_reason=$p17 " +
+                "WHERE day=$p18 AND process_key=$p19 AND window_title=$p20;",
                 agg.Keys,
                 agg.Clicks,
                 agg.Wheel,
@@ -1130,8 +1166,17 @@ public sealed class DbWriter : IDisposable
                 agg.Right,
                 agg.Middle,
                 agg.XClicks,
+                agg.KeyGroups[0],
+                agg.KeyGroups[1],
+                agg.KeyGroups[2],
+                agg.KeyGroups[3],
+                agg.KeyGroups[4],
+                agg.KeyGroups[5],
                 agg.FirstMs,
                 agg.LastMs,
+                agg.CategoryId,
+                agg.CategorySource,
+                agg.CategoryReason,
                 batch.Day,
                 processKey,
                 agg.Title);
@@ -1142,9 +1187,10 @@ public sealed class DbWriter : IDisposable
                     _connection,
                     transaction,
                     "INSERT INTO window_daily_agg (day, process_key, window_title, process_path, process_name, " +
-                    "keys, clicks, wheel, left, right, middle, xbuttons, first_ts_ms, last_ts_ms, " +
-                    "category_id, category_source, semantic_tag) " +
-                    "VALUES ($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,$p13,$p14,$p15,$p16);",
+                    "keys, clicks, wheel, left, right, middle, xbuttons, key_g0, key_g1, key_g2, " +
+                    "key_g3, key_g4, key_g5, first_ts_ms, last_ts_ms, category_id, category_source, " +
+                    "category_reason, semantic_tag) " +
+                    "VALUES ($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,$p13,$p14,$p15,$p16,$p17,$p18,$p19,$p20,$p21,$p22,$p23);",
                     batch.Day,
                     processKey,
                     agg.Title,
@@ -1157,10 +1203,17 @@ public sealed class DbWriter : IDisposable
                     agg.Right,
                     agg.Middle,
                     agg.XClicks,
+                    agg.KeyGroups[0],
+                    agg.KeyGroups[1],
+                    agg.KeyGroups[2],
+                    agg.KeyGroups[3],
+                    agg.KeyGroups[4],
+                    agg.KeyGroups[5],
                     agg.FirstMs,
                     agg.LastMs,
                     agg.CategoryId,
                     agg.CategorySource,
+                    agg.CategoryReason,
                     agg.SemanticTag ?? "");
             }
         }

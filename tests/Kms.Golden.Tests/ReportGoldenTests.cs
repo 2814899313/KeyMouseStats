@@ -1,4 +1,7 @@
+using Avalonia;
 using Kms.App.Reports;
+using Kms.App.Theming;
+using Kms.Render.Theming;
 
 namespace Kms.Golden.Tests;
 
@@ -15,6 +18,12 @@ public sealed class ReportGoldenTests
     public void ReportTabs_MatchBaseline(int tab)
     {
         GoldenHarness.EnsureAvalonia();
+        if (Application.Current is { } application)
+        {
+            ThemeManager.Apply(application, 0);
+        }
+
+        ThemeArtwork.CustomActive = false;
         ReportWindow report = new(GoldenFixture.LoadStats());
         report.SelectTab(tab);
         byte[] actual = GoldenHarness.CaptureWindow(report);

@@ -1,7 +1,7 @@
 # KeyMouseStats · 键鼠统计
 
-> **v4 重写（.NET 10 + Avalonia 12.1）当前版本 `4.2.0`**：12×6 Bento 零滚动栅格、页面域隔离模块目录、细颗粒指标卡与全局今日/本周/本月时间维度。
-> 正式版仍是 3.4.3；发布说明见 [`CHANGELOG.md`](CHANGELOG.md)。
+> **v4 重写（.NET 10 + Avalonia 12.1）当前预览版 `4.3.0-pre`**：现代暗黑分层材质、Hero 数字与真实基准能量条、面积光晕图表；保留 12×6 Bento 零滚动栅格与全局今日/本周/本月时间维度。
+> V4 仍是预览版；V3 正式版为 `3.4.5`。发布说明见 [`CHANGELOG.md`](CHANGELOG.md)。
 > 方案与进度见 [`docs/v4-rewrite-plan.md`](docs/v4-rewrite-plan.md) 与
 > [`docs/v4-plan/04-wbs.md`](docs/v4-plan/04-wbs.md)；
 > 实时采集接线见 [`docs/v4-live-capture.md`](docs/v4-live-capture.md)；

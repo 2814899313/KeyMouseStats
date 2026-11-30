@@ -98,7 +98,15 @@ internal sealed class AppRow
 
     public long Wheel { get; set; }
 
+    public long Interactions => Keys + Clicks;
+
+    public double? Apm => Seconds > 0 ? Interactions * 60.0 / Seconds : null;
+
+    public double? KeyApm => Seconds > 0 ? Keys * 60.0 / Seconds : null;
+
     public long[] Groups { get; } = new long[6];
+
+    public double[] GroupShares { get; } = new double[6];
 
     public string CategoryKey { get; set; } = AppCategoryBuiltins.Uncategorized;
 
@@ -116,6 +124,7 @@ internal sealed class CategoryRow
     public long Keys { get; set; }
     public long Clicks { get; set; }
     public long Wheel { get; set; }
+    public long Interactions => Keys + Clicks;
 }
 
 internal sealed class CategorySnapshot
@@ -123,6 +132,14 @@ internal sealed class CategorySnapshot
     public List<CategoryRow> Categories { get; } = [];
 
     public double AttributedSeconds { get; private set; }
+
+    public long TotalInteractions { get; private set; }
+
+    public bool UsesInteractions => AttributedSeconds <= 0 && TotalInteractions > 0;
+
+    public double CompositionTotal => UsesInteractions ? TotalInteractions : AttributedSeconds;
+
+    public double CompositionValue(CategoryRow row) => UsesInteractions ? row.Interactions : row.Seconds;
 
     public static CategorySnapshot Build(
         StatsData data,
@@ -162,15 +179,27 @@ internal sealed class CategorySnapshot
             }
         }
 
-        result.Categories.AddRange(rows.Values.OrderByDescending(static row => row.Seconds));
-        result.AttributedSeconds = result.Categories.Sum(static row => row.Seconds);
+        result.AttributedSeconds = rows.Values.Sum(static row => row.Seconds);
+        result.TotalInteractions = rows.Values.Sum(static row => row.Interactions);
+        result.Categories.AddRange(rows.Values.OrderByDescending(result.CompositionValue)
+            .ThenBy(static row => row.Key, StringComparer.Ordinal));
         return result;
     }
 }
 
 internal sealed class AppSnapshot
 {
+    private AppRankingProjection[] _rankings = [];
+
     public List<AppRow> Apps { get; } = [];
+
+    public AppRankingProjection Ranking(int sort = 0) => _rankings[Math.Clamp(sort, 0, 2)];
+
+    public AppKeyMatrix KeyMatrix { get; private set; } = new();
+
+    public long TotalKeys { get; private set; }
+
+    public long TotalClicks { get; private set; }
 
     public double ObservedSeconds { get; private set; }
 
@@ -234,8 +263,28 @@ internal sealed class AppSnapshot
             }
         }
 
-        result.Apps.AddRange(apps.Values.OrderByDescending(static app => app.Seconds));
+        IOrderedEnumerable<AppRow> ordered = apps.Values.OrderByDescending(static app => app.Seconds);
+        if (!apps.Values.Any(static app => app.Seconds > 0))
+        {
+            ordered = ordered.ThenByDescending(static app => app.Interactions);
+        }
+
+        result.Apps.AddRange(ordered);
         result.AttributedSeconds = result.Apps.Sum(static app => app.Seconds);
+        result.TotalKeys = result.Apps.Sum(static app => app.Keys);
+        result.TotalClicks = result.Apps.Sum(static app => app.Clicks);
+        foreach (AppRow app in result.Apps)
+        {
+            long total = app.Groups.Sum();
+            for (int group = 0; group < 6; group++)
+            {
+                app.GroupShares[group] = total > 0 ? app.Groups[group] / (double)total : 0;
+            }
+        }
+
+        result._rankings = Enumerable.Range(0, 3).Select(sort => new AppRankingProjection(
+            result.Apps, sort, result.AttributedSeconds, result.TotalKeys, result.TotalClicks)).ToArray();
+        result.KeyMatrix = AppKeyMatrix.Build(data, start, end, result.Apps);
         return result;
     }
 }
@@ -243,7 +292,7 @@ internal sealed class AppSnapshot
 /// <summary>应用统计模块工厂。</summary>
 internal static class AppsWidgets
 {
-    private static AppsWidgetModel Resolve(WidgetContext context) =>
+    internal static AppsWidgetModel Resolve(WidgetContext context) =>
         context.ResolveModel("apps", () => new AppsWidgetModel(
             context.Data,
             context.Scope,
@@ -278,9 +327,7 @@ internal static class AppsWidgets
     {
         AppSnapshot snapshot = Resolve(context).Snapshot;
         AppRow? top = snapshot.Apps.FirstOrDefault();
-        double share = top is null || snapshot.AttributedSeconds <= 0
-            ? 0
-            : top.Seconds / snapshot.AttributedSeconds;
+        double share = snapshot.Ranking().Rows.FirstOrDefault()?.DurationShare ?? 0;
         return MicroKpi.Card(
             "主力占比",
             top is null ? "--" : MicroKpi.Percent(share),
@@ -308,10 +355,10 @@ internal static class AppsWidgets
         double attributed = snapshot.AttributedSeconds;
         double unattributed = Math.Max(0, observed - attributed);
         Control body = PageKit.StatStripBody(
-            ("前台观测", PageKit.FormatDuration(observed), PageKit.T.Cyan),
-            ("已归因", PageKit.FormatDuration(attributed), PageKit.T.Green),
-            ("覆盖率", $"{(observed <= 0 ? 0 : attributed / observed * 100):0.#}%", PageKit.T.Accent),
-            ("未归因", PageKit.FormatDuration(unattributed), PageKit.T.Orange),
+            ("前台观测", PageKit.FormatDuration(observed), PageKit.T.Text),
+            ("已归因", PageKit.FormatDuration(attributed), PageKit.T.Text),
+            ("覆盖率", $"{(observed <= 0 ? 0 : attributed / observed * 100):0.#}%", PageKit.T.Text),
+            ("未归因", PageKit.FormatDuration(unattributed), PageKit.T.Text),
             (model.IsSingleApp ? "窗口/文档" : "应用数",
                 snapshot.Apps.Count.ToString("N0", CultureInfo.InvariantCulture),
                 PageKit.T.Purple),
@@ -327,13 +374,18 @@ internal static class AppsWidgets
 
     public static WidgetView CreateRanking(WidgetContext context)
     {
+        if (context.VariantId is "treemap" or "bubbles")
+        {
+            return new AppAreaVariantRenderer(context.VariantId).Render(context);
+        }
+
         AppsWidgetModel model = Resolve(context);
         AppsRankingView view = new(model, context.Span);
         return new WidgetView
         {
             Content = view,
             HeaderHint = "时长、击键、点击与 APM · 局部翻页",
-            HeaderTrailing = PageKit.Badge("RANK", PageKit.T.Accent),
+            FocusTone = PageKit.T.Accent,
             ContentPadding = new Thickness(16),
             Elevated = true
         };
@@ -349,9 +401,8 @@ internal static class AppsWidgets
             {
                 "bars" => "工作性质横向占比 · 含百分比与色标",
                 "treemap" => "工作性质矩形树状面积图",
-                _ => "按用户自定义工作性质归因时长"
+                _ => model.Categories.UsesInteractions ? "缺少时长数据 · 按击键 + 点击占比" : "按用户自定义工作性质归因时长"
             },
-            HeaderTrailing = PageKit.Badge("CATEGORY", PageKit.T.Cyan),
             ContentPadding = new Thickness(16),
             Elevated = true
         };
@@ -359,12 +410,16 @@ internal static class AppsWidgets
 
     public static WidgetView CreateComposition(WidgetContext context)
     {
+        if (context.VariantId == "matrix")
+        {
+            return new AppKeyMatrixRenderer().Render(context);
+        }
+
         AppsWidgetModel model = Resolve(context);
         return new WidgetView
         {
             Content = new AppsKeyCompositionView(model),
             HeaderHint = "应用六类键位分布 · 堆叠条",
-            HeaderTrailing = PageKit.Badge("GROUPS", PageKit.T.Purple),
             ContentPadding = new Thickness(16),
             Elevated = true
         };
@@ -373,25 +428,19 @@ internal static class AppsWidgets
     internal static string TopName(AppSnapshot snapshot) =>
         snapshot.Apps.Count == 0 ? "--" : snapshot.Apps[0].Name;
 
-    internal static Color Palette(int index)
-    {
-        Color[] colors =
-        [
+    internal static Color Palette(int index) =>
+        PageKit.Alpha(
             PageKit.T.Accent,
-            PageKit.T.Cyan,
-            PageKit.T.Green,
-            PageKit.T.Purple,
-            PageKit.T.Orange,
-            PageKit.T.Red
-        ];
-        return colors[Math.Abs(index) % colors.Length];
-    }
+            Math.Clamp(0.92 - Math.Abs(index) * 0.08, 0.35, 0.92));
 
     internal static Color CategoryColor(string? colorHex)
     {
         try
         {
-            return Color.Parse(string.IsNullOrWhiteSpace(colorHex) ? "#94A3B8" : colorHex);
+            Color color = Color.Parse(string.IsNullOrWhiteSpace(colorHex) ? "#94A3B8" : colorHex);
+            return Kms.Render.Theming.CardThemeScope.Current is { HasLocalAccent: true } theme
+                ? Kms.Render.Tokens.ColorMath.Mix(theme.Accent, color, 0.22)
+                : color;
         }
         catch
         {
@@ -506,6 +555,7 @@ internal sealed class AppsRankingView : UserControl
 
     private void BuildTable()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         AppSnapshot snapshot = _model.Snapshot;
         List<Control> rows = [];
         if (snapshot.Apps.Count == 0)
@@ -515,30 +565,10 @@ internal sealed class AppsRankingView : UserControl
             return;
         }
 
-        List<AppRow> ordered = _sort switch
-        {
-            1 => snapshot.Apps.OrderByDescending(static app => app.Keys).ToList(),
-            2 => snapshot.Apps.OrderByDescending(static app => app.Clicks).ToList(),
-            _ => snapshot.Apps.OrderByDescending(static app => app.Seconds).ToList()
-        };
-
-        double max = _sort switch
-        {
-            1 => Math.Max(1, ordered.Max(static app => app.Keys)),
-            2 => Math.Max(1, ordered.Max(static app => app.Clicks)),
-            _ => Math.Max(1, ordered.Max(static app => app.Seconds))
-        };
-
         int rank = 1;
-        foreach (AppRow app in ordered.Take(_compact ? 3 : 30))
+        foreach (AppVisualItem item in snapshot.Ranking(_sort).Display(_compact ? 3 : 30).Items)
         {
-            double fraction = _sort switch
-            {
-                1 => app.Keys / max,
-                2 => app.Clicks / max,
-                _ => app.Seconds / max
-            };
-            rows.Add(Row(rank++, app, fraction));
+            rows.Add(Row(rank++, item.App, item.RankFraction));
         }
 
         _table.SetItems(rows);
@@ -638,7 +668,7 @@ internal sealed class AppsRankingView : UserControl
         StackPanel duration = new() { Spacing = 3 };
         duration.Children.Add(PageKit.Label(PageKit.FormatDuration(app.Seconds), 10, PageKit.T.Text,
             FontWeight.SemiBold));
-        duration.Children.Add(new PageKit.Proportion(fraction, tone) { Height = 4 });
+        duration.Children.Add(new PageKit.Proportion(fraction, tone) { Height = 9 });
         Grid.SetColumn(duration, 2);
         row.Children.Add(duration);
 
@@ -649,9 +679,7 @@ internal sealed class AppsRankingView : UserControl
 
         AddValue(row, 3, PageKit.FormatCount(app.Keys), tone);
         AddValue(row, 4, PageKit.FormatCount(app.Clicks), PageKit.T.Green);
-        double apm = app.Seconds > 0 ? (app.Keys + app.Clicks) * 60.0 / app.Seconds : 0;
-        double keyApm = app.Seconds > 0 ? app.Keys * 60.0 / app.Seconds : 0;
-        AddValue(row, 5, $"{apm:0.#} / {keyApm:0.#}", PageKit.T.Cyan);
+        AddValue(row, 5, app.Apm is { } apm ? $"{apm:0.#} / {app.KeyApm:0.#}" : "-- / --", PageKit.T.Cyan);
         return row;
     }
 
@@ -854,12 +882,13 @@ internal sealed class AppsCategoryView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _lastHeight = Bounds.Height;
         _root.Children.Clear();
         _root.ColumnDefinitions.Clear();
         _root.RowDefinitions.Clear();
         CategorySnapshot snapshot = _model.Categories;
-        if (snapshot.Categories.Count == 0)
+        if (snapshot.CompositionTotal <= 0)
         {
             Control empty = PageKit.Empty("暂无分类归因数据");
             empty.VerticalAlignment = VerticalAlignment.Center;
@@ -868,11 +897,11 @@ internal sealed class AppsCategoryView : UserControl
         }
 
         List<CategoryRow> top = snapshot.Categories
-            .OrderByDescending(static category => category.Seconds)
+            .Where(category => snapshot.CompositionValue(category) > 0)
             .Take(_compact ? 3 : 5)
             .ToList();
-        double total = Math.Max(0.001, snapshot.AttributedSeconds);
-        double rest = Math.Max(0, total - top.Sum(static category => category.Seconds));
+        double total = snapshot.CompositionTotal;
+        double rest = Math.Max(0, total - top.Sum(snapshot.CompositionValue));
 
         if (string.Equals(_variant, "bars", StringComparison.Ordinal))
         {
@@ -885,7 +914,7 @@ internal sealed class AppsCategoryView : UserControl
             List<TreemapItem> items = top
                 .Select(category => new TreemapItem(
                     category.Name,
-                    category.Seconds,
+                    snapshot.CompositionValue(category),
                     AppsWidgets.CategoryColor(category.ColorHex)))
                 .ToList();
             if (rest > 0)
@@ -900,12 +929,12 @@ internal sealed class AppsCategoryView : UserControl
         }
 
         List<CategoryRow> ringTop = top.Take(3).ToList();
-        double ringRest = Math.Max(0, total - ringTop.Sum(static category => category.Seconds));
+        double ringRest = Math.Max(0, total - ringTop.Sum(snapshot.CompositionValue));
         List<(Color Color, string Text)> legend = [];
         for (int i = 0; i < ringTop.Count; i++)
         {
             legend.Add((AppsWidgets.CategoryColor(ringTop[i].ColorHex),
-                $"{ringTop[i].Name} {ringTop[i].Seconds / total * 100:0.#}%"));
+                $"{ringTop[i].Name} {snapshot.CompositionValue(ringTop[i]) / total * 100:0.#}%"));
         }
 
         if (ringRest > 0)
@@ -916,11 +945,11 @@ internal sealed class AppsCategoryView : UserControl
         _root.ColumnDefinitions.Add(new ColumnDefinition(0, GridUnitType.Auto));
         _root.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
         double ringSize = _compact
-            ? Math.Clamp(Bounds.Height > 0 ? Bounds.Height - 38 : 64, 46, 92)
+            ? Math.Clamp(Bounds.Height > 0 ? Bounds.Height - 38 : 64, snapshot.UsesInteractions ? 68 : 46, 92)
             : Math.Clamp(Bounds.Height > 0 ? Bounds.Height - 6 : 90, 56, 220);
         List<DonutSlice> slices = ringTop
             .Select(category => new DonutSlice(
-                category.Seconds,
+                snapshot.CompositionValue(category),
                 AppsWidgets.CategoryColor(category.ColorHex)))
             .ToList();
         if (ringRest > 0)
@@ -928,13 +957,18 @@ internal sealed class AppsCategoryView : UserControl
             slices.Add(new DonutSlice(ringRest, PageKit.T.Muted));
         }
 
-        PageKit.Ring ring = new(slices, $"{snapshot.AttributedSeconds / 3600:0.0}h", "已归因")
+        string center = snapshot.UsesInteractions
+            ? PageKit.FormatCount(snapshot.TotalInteractions) + "次"
+            : $"{snapshot.AttributedSeconds / 3600:0.0}h";
+        string basis = snapshot.UsesInteractions ? "按交互占比" : "已归因";
+        PageKit.Ring ring = new(slices, center, basis)
         {
             Width = ringSize,
             Height = ringSize,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        ToolTip.SetTip(ring, $"{center} · {basis}");
         _root.Children.Add(ring);
         Control legendControl = BuildLegend(legend);
         legendControl.VerticalAlignment = VerticalAlignment.Center;
@@ -951,12 +985,12 @@ internal sealed class AppsCategoryView : UserControl
             _root.RowDefinitions.Add(new RowDefinition(1, GridUnitType.Star));
         }
 
-        _root.Children.Add(PageKit.Muted("按已归因时长占比", 8.5));
+        _root.Children.Add(PageKit.Muted(_model.Categories.UsesInteractions ? "按交互占比" : "按已归因时长占比", 8.5));
         for (int i = 0; i < count; i++)
         {
             bool other = i >= top.Count;
             string name = other ? "其他" : top[i].Name;
-            double seconds = other ? rest : top[i].Seconds;
+            double value = other ? rest : _model.Categories.CompositionValue(top[i]);
             Color color = other
                 ? PageKit.T.Muted
                 : AppsWidgets.CategoryColor(top[i].ColorHex);
@@ -966,12 +1000,12 @@ internal sealed class AppsCategoryView : UserControl
                 ColumnSpacing = 8,
                 Margin = new Thickness(0, 1)
             };
-            double compactBarHeight = _compact ? 5 : 7;
+            double compactBarHeight = _compact ? 8 : 10;
             Control label = PageKit.Label(name, _compact ? 8.8 : 9.5,
                 PageKit.T.Text, FontWeight.Medium, null, TextTrimming.CharacterEllipsis);
             label.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(label);
-            PageKit.Proportion bar = new(total > 0 ? seconds / total : 0, color)
+            PageKit.Proportion bar = new(total > 0 ? value / total : 0, color)
             {
                 Height = compactBarHeight,
                 Margin = new Thickness(0, 0, 4, 0),
@@ -979,7 +1013,7 @@ internal sealed class AppsCategoryView : UserControl
             };
             Grid.SetColumn(bar, 1);
             row.Children.Add(bar);
-            Control pct = PageKit.Label(total > 0 ? $"{seconds / total * 100:0.#}%" : "--",
+            Control pct = PageKit.Label(total > 0 ? $"{value / total * 100:0.#}%" : "--",
                 9, color, FontWeight.SemiBold);
             pct.HorizontalAlignment = HorizontalAlignment.Right;
             pct.VerticalAlignment = VerticalAlignment.Center;
@@ -1019,7 +1053,7 @@ internal sealed class AppsCategoryView : UserControl
 internal sealed class AppsKeyCompositionView : UserControl
 {
     private readonly AppsWidgetModel _model;
-    private readonly Grid _root = new() { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 4 };
+    private readonly Grid _root = new() { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 10 };
     private readonly Grid _rows = new() { RowSpacing = 4 };
     private readonly ContentControl _legendHost = new();
     private double _lastHeight = -1;
@@ -1044,6 +1078,7 @@ internal sealed class AppsKeyCompositionView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _lastHeight = Bounds.Height;
         _lastWidth = Bounds.Width;
         _rows.Children.Clear();
@@ -1059,9 +1094,9 @@ internal sealed class AppsKeyCompositionView : UserControl
         }
 
         int count = Bounds.Height > 0
-            ? Math.Clamp((int)((Bounds.Height - 44) / 24), 3, 9)
-            : 5;
-        List<AppRow> apps = snapshot.Apps.OrderByDescending(static app => app.Seconds).Take(count).ToList();
+            ? Math.Clamp((int)((Bounds.Height - 54) / 24), 1, 6)
+            : 6;
+        List<AppRow> apps = snapshot.Apps.Take(count).ToList();
         for (int i = 0; i < apps.Count; i++)
         {
             _rows.RowDefinitions.Add(new RowDefinition(1, GridUnitType.Star));
@@ -1088,7 +1123,7 @@ internal sealed class AppsKeyCompositionView : UserControl
                 TextTrimming.CharacterEllipsis);
             label.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(label);
-            StackedBar bar = new(app.Groups, colors)
+            StackedBar bar = new(app.GroupShares, colors)
             {
                 Height = 9,
                 VerticalAlignment = VerticalAlignment.Center
@@ -1133,10 +1168,10 @@ internal sealed class AppsKeyCompositionView : UserControl
 /// <summary>像素级堆叠条：按实际 Bounds.Width 绘制，窄卡片也不会溢出。</summary>
 internal sealed class StackedBar : Control
 {
-    private readonly long[] _values;
+    private readonly double[] _values;
     private readonly Color[] _colors;
 
-    public StackedBar(long[] values, Color[] colors)
+    public StackedBar(double[] values, Color[] colors)
     {
         _values = values;
         _colors = colors;
@@ -1145,6 +1180,7 @@ internal sealed class StackedBar : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         Rect bounds = new(0, 0, Bounds.Width, Bounds.Height);
         if (bounds.Width <= 0 || bounds.Height <= 0)
@@ -1152,26 +1188,21 @@ internal sealed class StackedBar : Control
             return;
         }
 
-        context.FillRectangle(PageKit.Brush(PageKit.Alpha(PageKit.T.Line, 0.2)), bounds, 3);
-        long total = _values.Sum();
-        if (total <= 0)
-        {
-            return;
-        }
-
+        context.FillRectangle(PageKit.Brush(PageKit.T.Material.Track), bounds, 5);
         double x = 0;
         for (int i = 0; i < _values.Length; i++)
         {
-            long value = _values[i];
+            double value = _values[i];
             if (value <= 0)
             {
                 continue;
             }
 
-            double width = Bounds.Width * value / total;
+            double width = Bounds.Width * value;
             Color color = i < _colors.Length ? _colors[i] : PageKit.T.Muted;
             context.FillRectangle(
-                PageKit.Brush(color),
+                PageKit.T.ChartFinish == Kms.Render.Tokens.ChartFinish.Inherit ? PageKit.Brush(color)
+                    : Kms.Render.Primitives.ChartInk.DataBrush(color, horizontal: true),
                 new Rect(x, 0, Math.Max(1, width), Bounds.Height),
                 2);
             x += width;

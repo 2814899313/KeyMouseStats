@@ -44,8 +44,25 @@ namespace KeyMouseStats
         /// <summary>当前帧登记的可悬停矩形与它们的编码(kind*1000+index)。</summary>
         private readonly List<RectangleF> _textBars = new List<RectangleF>();
         private readonly List<int> _textBarKeys = new List<int>();
+        private readonly TextHoverSpatialIndex _textHoverSpatialIndex = new TextHoverSpatialIndex();
+        private bool _textHoverGeometryDirty = true;
+        private bool _textHoverGeometryBuilding;
+        /// <summary>最近一次实际绘制的文字提示框,内容坐标系;供 Dashboard 计算旧/新提示脏区。</summary>
+        private RectangleF _textTooltipRect = RectangleF.Empty;
         private int _textHoverKind = -1, _textHoverIndex = -1;
         private string _textHoverText = "";
+        private readonly Dictionary<int, string> _textHoverTooltipCache = new Dictionary<int, string>();
+        private RimeSlice _textHoverCacheSlice;
+        private RimeTextStats _textHoverCacheStats;
+        private int _textHoverCacheRange = -1, _textHoverCacheChart = -1, _textHoverCacheMode = -1;
+        private int _textHoverCacheWordTab = -1, _textHoverCacheCharFilter = -1;
+        private int _textHoverCacheTopVersion = -1, _textHoverCacheRefreshSeconds = int.MinValue;
+        private bool _textHoverCacheBlurRecent;
+        private List<RimeDay> _textHoverDaySeries;
+        private string[] _textHoverAppTooltips;
+        private string[] _textHoverTopSnapshotLabels = new string[0];
+        private long[] _textHoverTopSnapshotValues = new long[0];
+        private int _textHoverTopDataVersion;
         private RimeTextStats _rimeStats;
         private RimeSlice _rimeSlice;
         private DateTime _rimeLoadedAt = DateTime.MinValue;
@@ -55,6 +72,172 @@ namespace KeyMouseStats
         /// <summary>「刷新 N 秒」chip 的命中矩形(内容坐标)。</summary>
         private RectangleF _textRefreshRect;
         private ContextMenuStrip _textRefreshMenu;
+
+        /// <summary>
+        /// 只用于字符页上一帧已经完成的命中矩形。格子桶保存原始插入序号,
+        /// Hit 仍按绘制顺序取第一个命中,因此重叠时与旧线性扫描一致。
+        /// </summary>
+        private sealed class TextHoverSpatialIndex
+        {
+            private const float CellSize = 64f;
+            private RectangleF[] _bounds = new RectangleF[0];
+            private Dictionary<long, List<int>> _buckets = new Dictionary<long, List<int>>();
+
+            internal void Build(IList<RectangleF> rectangles)
+            {
+                int count = rectangles == null ? 0 : rectangles.Count;
+                _bounds = new RectangleF[count];
+                _buckets = new Dictionary<long, List<int>>();
+                for (int i = 0; i < count; i++)
+                {
+                    RectangleF rect = rectangles[i];
+                    _bounds[i] = rect;
+                    if (rect.Width <= 0f || rect.Height <= 0f
+                        || float.IsNaN(rect.X) || float.IsNaN(rect.Y)
+                        || float.IsNaN(rect.Width) || float.IsNaN(rect.Height)
+                        || float.IsInfinity(rect.X) || float.IsInfinity(rect.Y)
+                        || float.IsInfinity(rect.Width) || float.IsInfinity(rect.Height)
+                        || float.IsNaN(rect.Right) || float.IsNaN(rect.Bottom)
+                        || float.IsInfinity(rect.Right) || float.IsInfinity(rect.Bottom)) continue;
+
+                    int left = Cell(rect.Left), right = Cell(rect.Right);
+                    int top = Cell(rect.Top), bottom = Cell(rect.Bottom);
+                    for (int cy = top; cy <= bottom; cy++)
+                    {
+                        for (int cx = left; cx <= right; cx++)
+                        {
+                            long key = CellKey(cx, cy);
+                            List<int> candidates;
+                            if (!_buckets.TryGetValue(key, out candidates))
+                            {
+                                candidates = new List<int>();
+                                _buckets.Add(key, candidates);
+                            }
+                            candidates.Add(i);
+                        }
+                    }
+                }
+            }
+
+            internal int Hit(PointF point, bool lastWins)
+            {
+                if (float.IsNaN(point.X) || float.IsNaN(point.Y)
+                    || float.IsInfinity(point.X) || float.IsInfinity(point.Y)) return -1;
+                List<int> candidates;
+                if (!_buckets.TryGetValue(CellKey(Cell(point.X), Cell(point.Y)), out candidates)) return -1;
+                if (lastWins)
+                {
+                    for (int i = candidates.Count - 1; i >= 0; i--)
+                    {
+                        int index = candidates[i];
+                        if (_bounds[index].Contains(point)) return index;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < candidates.Count; i++)
+                    {
+                        int index = candidates[i];
+                        if (_bounds[index].Contains(point)) return index;
+                    }
+                }
+                return -1;
+            }
+
+            private static int Cell(float value)
+            {
+                double cell = Math.Floor(value / CellSize);
+                if (cell < int.MinValue) return int.MinValue;
+                if (cell > int.MaxValue) return int.MaxValue;
+                return (int)cell;
+            }
+
+            private static long CellKey(int x, int y)
+            {
+                return ((long)x << 32) | (uint)y;
+            }
+        }
+
+        private void BeginTextHoverGeometry()
+        {
+            _textHoverGeometryBuilding = true;
+            _textHoverGeometryDirty = true;
+            _textBars.Clear();
+            _textBarKeys.Clear();
+            _textTooltipRect = RectangleF.Empty;
+        }
+
+        private void CompleteTextHoverGeometry()
+        {
+            _textHoverSpatialIndex.Build(_textBars);
+            _textHoverGeometryDirty = false;
+            _textHoverGeometryBuilding = false;
+        }
+
+        private void EnsureTextHoverGeometry()
+        {
+            // PaintText registers all targets before it publishes the index. Never expose
+            // a half-built list to a nested hover update during painting.
+            if (_textHoverGeometryBuilding) return;
+            if (!_textHoverGeometryDirty) return;
+            _textHoverSpatialIndex.Build(_textBars);
+            _textHoverGeometryDirty = false;
+        }
+
+        private void CommitTextTopSnapshot()
+        {
+            bool changed = _textHoverTopSnapshotLabels.Length != _textTopLabels.Count
+                || _textHoverTopSnapshotValues.Length != _textTopValues.Count;
+            if (!changed)
+            {
+                for (int i = 0; i < _textTopLabels.Count; i++)
+                {
+                    if (!string.Equals(_textHoverTopSnapshotLabels[i], _textTopLabels[i], StringComparison.Ordinal)
+                        || _textHoverTopSnapshotValues[i] != _textTopValues[i])
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed) return;
+
+            _textHoverTopSnapshotLabels = _textTopLabels.ToArray();
+            _textHoverTopSnapshotValues = _textTopValues.ToArray();
+            unchecked { _textHoverTopDataVersion++; }
+            _textHoverTooltipCache.Clear();
+            _textHoverAppTooltips = null;
+            _textHoverDaySeries = null;
+        }
+
+        private void PrepareTextHoverTooltipCache()
+        {
+            int refreshSeconds = Store.TextRefreshSeconds;
+            if (object.ReferenceEquals(_textHoverCacheSlice, _rimeSlice)
+                && object.ReferenceEquals(_textHoverCacheStats, _rimeStats)
+                && _textHoverCacheRange == _textRange
+                && _textHoverCacheChart == _textChart
+                && _textHoverCacheMode == _textWordMode
+                && _textHoverCacheWordTab == _textWordTab
+                && _textHoverCacheCharFilter == _textCharFilter
+                && _textHoverCacheBlurRecent == _textBlurRecent
+                && _textHoverCacheTopVersion == _textHoverTopDataVersion
+                && _textHoverCacheRefreshSeconds == refreshSeconds) return;
+
+            _textHoverCacheSlice = _rimeSlice;
+            _textHoverCacheStats = _rimeStats;
+            _textHoverCacheRange = _textRange;
+            _textHoverCacheChart = _textChart;
+            _textHoverCacheMode = _textWordMode;
+            _textHoverCacheWordTab = _textWordTab;
+            _textHoverCacheCharFilter = _textCharFilter;
+            _textHoverCacheBlurRecent = _textBlurRecent;
+            _textHoverCacheTopVersion = _textHoverTopDataVersion;
+            _textHoverCacheRefreshSeconds = refreshSeconds;
+            _textHoverTooltipCache.Clear();
+            _textHoverDaySeries = null;
+            _textHoverAppTooltips = null;
+        }
 
         // ---------------------------------------------------------------- 数据
 
@@ -250,15 +433,20 @@ namespace KeyMouseStats
             RimeSlice slice = _rimeSlice != null && _rimeSliceRange == _textRange
                 ? _rimeSlice : new RimeSlice();
 
+            BeginTextHoverGeometry();
             if (_rimeStats != null && _rimeStats.Missing)
             {
+                _textTopLabels.Clear();
+                _textTopValues.Clear();
+                CommitTextTopSnapshot();
                 PaintTextMissing(g);
+                CompleteTextHoverGeometry();
+                _textHoverKind = -1;
+                _textHoverIndex = -1;
+                _textHoverText = "";
+                _hoverDetail = "";
                 return;
             }
-
-            // 命中区每帧重建:悬停明细必须和眼睛看到的矩形严格同一套坐标。
-            _textBars.Clear();
-            _textBarKeys.Clear();
 
             // 日期筛选作用于全页,独立放在指标上方。
             // 标签与分段托盘共用同一条 32 高的基线:旧版标签画在 Cy-28(70~94)、胶囊画在
@@ -364,6 +552,7 @@ namespace KeyMouseStats
             PaintTextToggleChip(g, new RectangleF(Cx + leftW - 136f, textChipY, 46, ToggleChipHeight), "词组", _textWordTab == 1, 416);
             PaintTextToggleChip(g, new RectangleF(Cx + leftW - 86f, textChipY, 46, ToggleChipHeight), "应用", _textWordTab == 2, 418);
             PaintTextTopChars(g, Cx + 18, row3Y + 40, textBodyW, textBodyH, slice);
+            CommitTextTopSnapshot();
 
             // ---- 右下:最近上屏 ----
             PaintCard(g, rightX, row3Y, rightW, row3H, "最近上屏");
@@ -376,6 +565,7 @@ namespace KeyMouseStats
 
             // ---- 悬停:高亮 + 浮层,同时把明细交给 Ctrl+C ----
             // 每帧按当前鼠标位置重算一次:换页、换筛选之后不会残留旧元素的提示。
+            CompleteTextHoverGeometry();
             UpdateTextHover(false);
             _hoverDetail = _textHoverKind >= 0 && _textHoverText.Length > 0
                 ? _textHoverText
@@ -1149,6 +1339,7 @@ namespace KeyMouseStats
         {
             _textBars.Add(rect);
             _textBarKeys.Add(kind * 1000 + index);
+            _textHoverGeometryDirty = true;
         }
 
         /// <summary>
@@ -1157,21 +1348,24 @@ namespace KeyMouseStats
         /// </summary>
         internal void UpdateTextHover(bool invalidate)
         {
+            if (_textHoverGeometryBuilding) return;
+            EnsureTextHoverGeometry();
             PointF point = MouseContent();
             int kind = -1, index = -1;
-            for (int i = 0; i < _textBars.Count; i++)
+            int hit = _textHoverSpatialIndex.Hit(point, false);
+            if (hit >= 0 && hit < _textBarKeys.Count)
             {
-                if (!_textBars[i].Contains(point)) continue;
-                int key = _textBarKeys[i];
+                int key = _textBarKeys[hit];
                 kind = key / 1000;
                 index = key % 1000;
-                break;
             }
-            bool changed = kind != _textHoverKind || index != _textHoverIndex;
+            string text = kind < 0 ? "" : TextHoverText(kind, index);
+            bool changed = kind != _textHoverKind || index != _textHoverIndex
+                || !string.Equals(text, _textHoverText, StringComparison.Ordinal);
             _textHoverKind = kind;
             _textHoverIndex = index;
-            _textHoverText = kind < 0 ? "" : TextHoverText(kind, index);
-            if (changed && kind >= 0 && invalidate) Invalidate();
+            _textHoverText = text;
+            if (changed && invalidate) Invalidate();
         }
 
         /// <summary>悬停到某个元素时显示的一行明细。</summary>
@@ -1179,16 +1373,32 @@ namespace KeyMouseStats
         {
             RimeSlice slice = _rimeSlice;
             if (slice == null || index < 0) return "";
+            PrepareTextHoverTooltipCache();
+            int key = kind * 1000 + index;
+            string cached;
+            if (_textHoverTooltipCache.TryGetValue(key, out cached)) return cached;
+            string result = BuildTextHoverText(kind, index, slice);
+            _textHoverTooltipCache[key] = result;
+            return result;
+        }
+
+        private string BuildTextHoverText(int kind, int index, RimeSlice slice)
+        {
             switch (kind)
             {
                 case 0:
                 {
-                    DateTime from, to;
-                    TextRangeBounds(out from, out to);
-                    List<RimeDay> series = _rimeStats == null ? new List<RimeDay>() : _rimeStats.DaySeries(from, to);
-                    if (series.Count > 31) series.RemoveRange(0, series.Count - 31);
-                    if (index >= series.Count) return "";
-                    RimeDay day = series[index];
+                    if (_textHoverDaySeries == null)
+                    {
+                        DateTime from, to;
+                        TextRangeBounds(out from, out to);
+                        _textHoverDaySeries = _rimeStats == null
+                            ? new List<RimeDay>() : _rimeStats.DaySeries(from, to);
+                        if (_textHoverDaySeries.Count > 31)
+                            _textHoverDaySeries.RemoveRange(0, _textHoverDaySeries.Count - 31);
+                    }
+                    if (index >= _textHoverDaySeries.Count) return "";
+                    RimeDay day = _textHoverDaySeries[index];
                     return day.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " · "
                         + Analysis.FmtCount(day.Chars) + " 字 / " + day.Commits.ToString("N0", CultureInfo.InvariantCulture) + " 次";
                 }
@@ -1211,43 +1421,9 @@ namespace KeyMouseStats
                 }
                 case 5:
                 {
-                    List<RimeAppSummary> apps = slice.TopApps(5);
-                    if (index >= apps.Count) return "";
-                    RimeAppSummary app = apps[index];
-                    StringBuilder text = new StringBuilder();
-                    text.Append(AppActivity.FriendlyName(app.Path)).Append(" · ")
-                        .Append(Analysis.FmtCount(app.Chars)).Append(" 字 / ")
-                        .Append(app.Commits).Append(" 次 · 汉字 ").Append(Analysis.FmtCount(app.Hanzi));
-                    List<KeyValuePair<string, long>> phrases = RimePhraseFilter.PickPhrases(app.PhraseCounts, 5);
-                    if (phrases.Count > 0)
-                    {
-                        text.AppendLine();
-                        text.Append("词组 Top ").Append(phrases.Count);
-                        for (int i = 0; i < phrases.Count; i++)
-                        {
-                            text.AppendLine();
-                            text.Append("· ").Append(phrases[i].Key).Append("  ")
-                                .Append(Analysis.FmtCount(phrases[i].Value)).Append(" 次");
-                        }
-                    }
-                    else
-                    {
-                        text.AppendLine();
-                        text.Append("词组：暂无（已用实词单字兜底）");
-                    }
-                    List<KeyValuePair<string, long>> singles = app.ContentChars(5);
-                    if (singles.Count > 0)
-                    {
-                        text.AppendLine();
-                        text.Append("单字 Top ").Append(singles.Count);
-                        for (int i = 0; i < singles.Count; i++)
-                        {
-                            text.AppendLine();
-                            text.Append("· ").Append(singles[i].Key).Append("  ")
-                                .Append(Analysis.FmtCount(singles[i].Value)).Append(" 次");
-                        }
-                    }
-                    return text.ToString();
+                    if (_textHoverAppTooltips == null)
+                        _textHoverAppTooltips = BuildTextAppHoverTooltips(slice);
+                    return index < _textHoverAppTooltips.Length ? _textHoverAppTooltips[index] : "";
                 }
                 case 6:
                     return "应用来自 Rime 的前台进程名 · 不记录窗口标题或应用内容";
@@ -1271,9 +1447,59 @@ namespace KeyMouseStats
             }
         }
 
+        /// <summary>
+        /// 排名与每个应用的特征词只准备一次/切片版本。MouseMove 不再反复 TopApps、
+        /// PickPhrases 或 TopChars 排序;各行提示随后直接按稳定行号复用。
+        /// </summary>
+        private string[] BuildTextAppHoverTooltips(RimeSlice slice)
+        {
+            List<RimeAppSummary> apps = slice.TopApps(5);
+            string[] result = new string[apps.Count];
+            for (int appIndex = 0; appIndex < apps.Count; appIndex++)
+            {
+                RimeAppSummary app = apps[appIndex];
+                StringBuilder text = new StringBuilder();
+                text.Append(AppActivity.FriendlyName(app.Path)).Append(" · ")
+                    .Append(Analysis.FmtCount(app.Chars)).Append(" 字 / ")
+                    .Append(app.Commits).Append(" 次 · 汉字 ").Append(Analysis.FmtCount(app.Hanzi));
+                List<KeyValuePair<string, long>> phrases = RimePhraseFilter.PickPhrases(app.PhraseCounts, 5);
+                if (phrases.Count > 0)
+                {
+                    text.AppendLine();
+                    text.Append("词组 Top ").Append(phrases.Count);
+                    for (int i = 0; i < phrases.Count; i++)
+                    {
+                        text.AppendLine();
+                        text.Append("· ").Append(phrases[i].Key).Append("  ")
+                            .Append(Analysis.FmtCount(phrases[i].Value)).Append(" 次");
+                    }
+                }
+                else
+                {
+                    text.AppendLine();
+                    text.Append("词组：暂无（已用实词单字兜底）");
+                }
+                List<KeyValuePair<string, long>> singles = app.ContentChars(5);
+                if (singles.Count > 0)
+                {
+                    text.AppendLine();
+                    text.Append("单字 Top ").Append(singles.Count);
+                    for (int i = 0; i < singles.Count; i++)
+                    {
+                        text.AppendLine();
+                        text.Append("· ").Append(singles[i].Key).Append("  ")
+                            .Append(Analysis.FmtCount(singles[i].Value)).Append(" 次");
+                    }
+                }
+                result[appIndex] = text.ToString();
+            }
+            return result;
+        }
+
         /// <summary>悬停浮层:跟着鼠标走,贴边时向内收。</summary>
         private void PaintTextTooltip(Graphics g)
         {
+            _textTooltipRect = RectangleF.Empty;
             if (_textHoverText.Length == 0) return;
             PointF mouse = MouseContent();
             float x = mouse.X + 16;
@@ -1284,6 +1510,7 @@ namespace KeyMouseStats
             float maxY = Cy + 488 - h;
             if (maxY < Cy + 8) maxY = Cy + 8;
             y = Math.Max(Cy + 8, Math.Min(y, maxY));
+            _textTooltipRect = new RectangleF(x, y, w, h);
 
             using (GraphicsPath path = RoundedRect(x, y, w, h, 6))
             {

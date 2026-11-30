@@ -173,7 +173,8 @@ public static class Donut
             for (int i = 0; i < geometry.Arcs.Count; i++)
             {
                 DonutArc arc = geometry.Arcs[i];
-                IBrush brush = new SolidColorBrush(arc.Color);
+                IBrush brush = theme.ChartFinish == ChartFinish.Inherit
+                    ? new SolidColorBrush(arc.Color) : ChartInk.DataBrush(arc.Color);
                 IPen pen = new Pen(brush, thickness)
                 {
                     LineCap = PenLineCap.Flat

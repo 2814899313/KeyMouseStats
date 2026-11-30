@@ -104,7 +104,7 @@ public sealed class InputService : IDisposable
         loaded.Data.Mice.Clear();
         loaded.Data.Mice.AddRange(_mouseWear.SnapshotMice(includePending: true));
 
-        _rawHost = new RawInputHost(_rawSink);
+        _rawHost = new RawInputHost(_rawSink, HandleSystemMessage);
         _hooks = new HookThreadHost(_queue, busy: () => _monitor.Busy);
 
         _drainTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(DrainIntervalMs) };
@@ -124,6 +124,11 @@ public sealed class InputService : IDisposable
     public LoadedStats Loaded => _loaded;
 
     public string Status { get; private set; } = "未启动";
+
+    /// <summary>最近一次采样的前台窗口与当前活跃段，供桌面微件读取。</summary>
+    public WindowInfo CurrentForeground => _attribution.Current;
+
+    public ActiveSession? CurrentSession => _tracker.CurrentSession;
 
     public long CountedKeys => _sink.Keys;
 
@@ -147,6 +152,9 @@ public sealed class InputService : IDisposable
 
     /// <summary>队列满丢弃的事件数；正常应为 0。</summary>
     public long DroppedEvents => _queue.Dropped;
+
+    /// <summary>Process-wide dirty marker consumed by the shell refresh scheduler.</summary>
+    public long StatsRevision => Kms.Core.Model.StatsRevision.Value;
 
     /// <summary>固件数据只用于开发预览，不能写回用户目录；读取失败时也不能覆盖原档。</summary>
     private bool CanPersist =>
@@ -247,9 +255,7 @@ public sealed class InputService : IDisposable
             _wasBusy = busy;
 
             WindowInfo window = _foreground.Capture();
-            _attribution.Prepare(now, window);
-            bool accepted = _monitor.Tick(60);
-            _attribution.Finish(now, accepted, _monitor.IsActive);
+            _monitor.Tick(60, window);
             _sink.TickRate();
             _sink.MeasureSession(_tracker.CurrentSession, now);
             ApplyRawDistance();
@@ -259,6 +265,20 @@ public sealed class InputService : IDisposable
         {
             // 采集宿主不能因单次采样失败退出。
         }
+    }
+
+    private void HandleSystemMessage(int message, long code)
+    {
+        // RawInputHost owns a native message thread. ActivityMonitor and its
+        // tracker are also read by the UI timer, so marshal notifications to
+        // the UI thread instead of mutating session state concurrently.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                _monitor.Message(message, code);
+            }
+        });
     }
 
     /// <summary>把 Raw Input 的传感器计数按 DPI 换算成米；DPI 未设置时不累计。</summary>
@@ -286,6 +306,7 @@ public sealed class InputService : IDisposable
         DayRecord day = _loaded.Data.GetOrCreate(DateTime.Now.Date);
         day.MoveMeters += meters;
         _loaded.Data.Totals.MoveMeters += meters;
+        Kms.Core.Model.StatsRevision.Bump();
     }
 
     private void RefreshStatus()

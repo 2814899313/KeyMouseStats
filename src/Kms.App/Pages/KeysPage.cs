@@ -10,7 +10,7 @@ using Kms.Core.Time;
 namespace Kms.App.Pages;
 
 /// <summary>按键分析：全局范围排行、按住分布、组合键、键位构成与键盘热力。</summary>
-public sealed class KeysPage : UserControl
+public sealed class KeysPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.KeysPageId;
 
@@ -19,7 +19,7 @@ public sealed class KeysPage : UserControl
     private readonly string _subtitle;
     private readonly TimeScopeRange _scope;
     private readonly AppPageContext _appContext;
-    private readonly KeysWidgetModel _model;
+    private KeysWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
@@ -29,6 +29,14 @@ public sealed class KeysPage : UserControl
     private int _view;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    internal KeysWidgetModel Model => _model;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public KeysPage(
         StatsData data,
@@ -163,4 +171,21 @@ public sealed class KeysPage : UserControl
         _root.RowSpacing = compact ? 5 : tall ? 14 : 10;
         _editor.Spacing = compact ? 6 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        _model = new KeysWidgetModel(_data, _scope, _appContext);
+        _models.Clear();
+        _editor.RefreshLive();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

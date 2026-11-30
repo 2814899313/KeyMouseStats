@@ -26,6 +26,7 @@ public sealed class RawInputHost : IDisposable
     private static int _classSequence;
 
     private readonly IRawInputSink _sink;
+    private readonly Action<int, long>? _systemMessage;
     private readonly object _gate = new();
     private readonly RawMouseInput _mouse = new();
     private readonly RawKeyboardInput _keyboard = new();
@@ -40,10 +41,11 @@ public sealed class RawInputHost : IDisposable
     private long _keyboardPackets;
     private long _deviceChanges;
 
-    public RawInputHost(IRawInputSink sink)
+    public RawInputHost(IRawInputSink sink, Action<int, long>? systemMessage = null)
     {
         ArgumentNullException.ThrowIfNull(sink);
         _sink = sink;
+        _systemMessage = systemMessage;
     }
 
     /// <summary>窗口与探针都已就绪、消息循环仍在运行。</summary>
@@ -209,6 +211,7 @@ public sealed class RawInputHost : IDisposable
         IntPtr hwnd = IntPtr.Zero;
         ushort atom = 0;
         bool devicesRegistered = false;
+        bool sessionNotificationsRegistered = false;
         string? className = null;
 
         try
@@ -282,6 +285,14 @@ public sealed class RawInputHost : IDisposable
                 return;
             }
 
+            // The same message-only window already has a dedicated pump, so
+            // register it for lock/unlock and connect/disconnect notifications
+            // instead of relying on the Avalonia UI window to receive native
+            // session messages.
+            sessionNotificationsRegistered = RawInputNative.WTSRegisterSessionNotification(
+                hwnd,
+                RawInputNative.NotifyForThisSession);
+
             var devices = new RawInputNative.RawInputDevice[2];
             devices[0] = new RawInputNative.RawInputDevice
             {
@@ -343,6 +354,11 @@ public sealed class RawInputHost : IDisposable
                 UnregisterRawInputDevices();
             }
 
+            if (sessionNotificationsRegistered)
+            {
+                _ = RawInputNative.WTSUnRegisterSessionNotification(hwnd);
+            }
+
             if (hwnd != IntPtr.Zero)
             {
                 _ = RawInputNative.DestroyWindow(hwnd);
@@ -383,6 +399,19 @@ public sealed class RawInputHost : IDisposable
 
                 case (uint)InputMessages.WM_INPUT_DEVICE_CHANGE:
                     HandleDeviceChange(wParam, lParam);
+                    break;
+
+                case RawInputNative.WmWtsSessionChange:
+                case RawInputNative.WmPowerBroadcast:
+                    try
+                    {
+                        _systemMessage?.Invoke((int)message, wParam.ToInt64());
+                    }
+                    catch
+                    {
+                        // Notification consumers cannot break the native pump.
+                    }
+
                     break;
 
                 case WmClose:

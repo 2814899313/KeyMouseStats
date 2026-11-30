@@ -1,9 +1,12 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Kms.App.Pages;
+using Kms.App.Theming;
+using Kms.Render.Theming;
 using Kms.Render.Tokens;
 using TextBlock = Avalonia.Controls.TextBlock;
 
@@ -16,6 +19,8 @@ namespace Kms.App.Widgets;
 public sealed class BentoCardFrame : UserControl
 {
     private readonly Border _root;
+    private readonly Border _focusLight;
+    private readonly TerminalPattern _pattern;
     private readonly Grid _layout;
     private readonly Grid _header;
     private readonly StackPanel _titles;
@@ -37,10 +42,15 @@ public sealed class BentoCardFrame : UserControl
     private bool _showVariantSelector;
     private bool _showEditorControls;
     private bool _elevated;
+    private Color? _focusTone;
     private Thickness _contentPadding = new(16);
     private VerticalAlignment _bodyVerticalAlignment = VerticalAlignment.Stretch;
     private double _fillOpacity = 1;
     private double _borderOpacity = 0.9;
+    private ResolvedCardTheme? _cardTheme;
+    private bool _pointerWithin;
+    private bool _editing;
+    private bool _selected;
 
     public BentoCardFrame()
     {
@@ -49,6 +59,7 @@ public sealed class BentoCardFrame : UserControl
 
         _titleText = new TextBlock
         {
+            Name = "card-title",
             Text = "",
             FontSize = 16,
             FontWeight = FontWeight.SemiBold,
@@ -57,6 +68,7 @@ public sealed class BentoCardFrame : UserControl
         };
         _hintText = new TextBlock
         {
+            Name = "card-subtitle",
             Text = "",
             IsVisible = false,
             FontSize = 9.5,
@@ -108,6 +120,7 @@ public sealed class BentoCardFrame : UserControl
 
         _header = new Grid
         {
+            Name = "card-header",
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             Margin = new Thickness(0, 0, 0, 8),
             Children =
@@ -120,6 +133,7 @@ public sealed class BentoCardFrame : UserControl
 
         _bodyHost = new ContentControl
         {
+            Name = "card-body",
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             ClipToBounds = true
@@ -136,15 +150,26 @@ public sealed class BentoCardFrame : UserControl
         };
         Grid.SetRow(_bodyHost, 1);
 
+        _focusLight = new Border
+        {
+            IsHitTestVisible = false,
+            CornerRadius = new CornerRadius(PageKit.R(10, 14))
+        };
+        _pattern = new TerminalPattern { IsHitTestVisible = false, IsVisible = false };
+        _layout.Margin = _contentPadding;
         _root = new Border
         {
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(PageKit.R(10, 14)),
             ClipToBounds = true,
-            Child = _layout
+            Child = new Grid { Children = { _focusLight, _pattern, _layout } }
         };
 
         Content = _root;
+        PointerEntered += (_, _) => { _pointerWithin = true; UpdateHeaderVisibility(); };
+        PointerExited += (_, _) => { _pointerWithin = false; UpdateHeaderVisibility(); };
+        GotFocus += (_, _) => UpdateHeaderVisibility();
+        LostFocus += (_, _) => UpdateHeaderVisibility();
         ApplyChrome();
     }
 
@@ -167,7 +192,7 @@ public sealed class BentoCardFrame : UserControl
         {
             _headerHint = value;
             _hintText.Text = value ?? "";
-            _hintText.IsVisible = !string.IsNullOrWhiteSpace(value);
+            UpdateHeaderVisibility();
         }
     }
 
@@ -220,7 +245,7 @@ public sealed class BentoCardFrame : UserControl
         set
         {
             _contentPadding = value;
-            _root.Padding = value;
+            _layout.Margin = value;
         }
     }
 
@@ -240,7 +265,17 @@ public sealed class BentoCardFrame : UserControl
         set
         {
             _elevated = value;
-            _root.BoxShadow = value ? PageKit.Shadow(16, 5, 0.12) : default;
+            ApplyChrome();
+        }
+    }
+
+    public Color? FocusTone
+    {
+        get => _focusTone;
+        set
+        {
+            _focusTone = value;
+            ApplyChrome();
         }
     }
 
@@ -272,6 +307,28 @@ public sealed class BentoCardFrame : UserControl
         CurrentVariant = variant ?? "";
     }
 
+    public ResolvedCardTheme? CardTheme => _cardTheme;
+
+    public void ApplyTheme(ResolvedCardTheme theme)
+    {
+        _cardTheme = theme;
+        CardThemeScope.SetTheme(this, theme);
+        ApplyChrome();
+        UpdateHeaderVisibility();
+    }
+
+    public bool IsEditing
+    {
+        get => _editing;
+        set { _editing = value; UpdateHeaderVisibility(); }
+    }
+
+    public void SetSelected(bool selected)
+    {
+        _selected = selected;
+        ApplyChrome();
+    }
+
     /// <summary>编辑态拖动标题栏的鼠标捕获区域。</summary>
     public Control DragHandle => _titles;
 
@@ -291,7 +348,7 @@ public sealed class BentoCardFrame : UserControl
     /// 编辑态尺寸循环与移除按钮。仅在 Step 4 编辑器中挂载；
     /// 单变体/锁定态不会出现任何额外装饰。
     /// </summary>
-    public void AttachEditorControls(WidgetSpan span, Action onCycleSpan, Action onRemove)
+    public void AttachEditorControls(WidgetSpan span, Action onCycleSpan, Action onRemove, Action? onInspect = null)
     {
         ArgumentNullException.ThrowIfNull(onCycleSpan);
         ArgumentNullException.ThrowIfNull(onRemove);
@@ -314,6 +371,12 @@ public sealed class BentoCardFrame : UserControl
                 removeButton
             }
         };
+        if (onInspect is not null && _editorHost.Content is StackPanel controls)
+        {
+            Button inspect = EditorButton("◈", "编辑卡片样式");
+            inspect.Click += (_, _) => onInspect();
+            controls.Children.Insert(0, inspect);
+        }
         _showEditorControls = true;
         _editorHost.IsVisible = true;
         ToolTip.SetTip(_titles, "按住标题栏拖动卡片");
@@ -343,10 +406,16 @@ public sealed class BentoCardFrame : UserControl
 
     private void UpdateHeaderVisibility()
     {
-        _header.IsVisible = _showHeader
-                            || _globalOnly
-                            || (_showVariantSelector && _variantSelectorHost.Content is not null)
-                            || (_showEditorControls && _editorHost.Content is not null);
+        CardHeaderMode mode = _cardTheme?.HeaderMode ?? CardHeaderMode.Standard;
+        bool editor = _editing || _showVariantSelector || _showEditorControls;
+        // HoverOnly 隐藏时不占行；出现时 Auto 行压缩图表，绝不把标题叠在数据上。
+        _header.IsVisible = editor || (mode == CardHeaderMode.HoverOnly
+            ? _pointerWithin || IsKeyboardFocusWithin
+            : _showHeader || _globalOnly || mode == CardHeaderMode.Compact);
+        _hintText.IsVisible = !editor && mode == CardHeaderMode.Standard && !string.IsNullOrWhiteSpace(_headerHint);
+        _titleText.FontSize = mode == CardHeaderMode.Standard && !editor ? 16 : 11;
+        _header.Margin = new Thickness(0, 0, 0, mode == CardHeaderMode.Standard && !editor ? 8 : 4);
+        _header.ClipToBounds = true;
     }
 
     /// <summary>
@@ -399,6 +468,62 @@ public sealed class BentoCardFrame : UserControl
         UpdateHeaderVisibility();
     }
 
+    public void AttachVariantSelector(
+        IReadOnlyList<WidgetVariantDescriptor> variants,
+        string currentVariant,
+        Action<string>? onSelected)
+    {
+        ArgumentNullException.ThrowIfNull(variants);
+        if (variants.Count == 0)
+        {
+            _variantSelectorHost.Content = null;
+            return;
+        }
+
+        WidgetVariantDescriptor selectedVariant = variants.FirstOrDefault(
+            variant => string.Equals(variant.VariantId, currentVariant, StringComparison.Ordinal)) ?? variants[0];
+        CurrentVariant = selectedVariant.VariantId;
+        ComboBox selector = new()
+        {
+            ItemsSource = variants.ToArray(),
+            ItemTemplate = new FuncDataTemplate<WidgetVariantDescriptor>(
+                (variant, _) =>
+                {
+                    TextBlock label = new() { Text = variant.DisplayName };
+                    ToolTip.SetTip(label, WidgetVariantCatalog.DescribeForSelector(variant));
+                    return label;
+                },
+                supportsRecycling: true),
+            SelectedItem = selectedVariant,
+            FontSize = 9.5,
+            MinWidth = 66,
+            Height = 22,
+            Padding = new Thickness(5, 0, 1, 0),
+            CornerRadius = new CornerRadius(6),
+            Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Raised, 0.9)),
+            Foreground = PageKit.Brush(PageKit.T.Muted),
+            BorderBrush = PageKit.Brush(PageKit.Alpha(PageKit.T.Line, 0.8)),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTip.SetTip(selector, WidgetVariantCatalog.DescribeForSelector(selectedVariant));
+        selector.SelectionChanged += (_, _) =>
+        {
+            if (selector.SelectedItem is not WidgetVariantDescriptor selected
+                || string.Equals(selected.VariantId, CurrentVariant, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            CurrentVariant = selected.VariantId;
+            ToolTip.SetTip(selector, WidgetVariantCatalog.DescribeForSelector(selected));
+            onSelected?.Invoke(selected.VariantId);
+        };
+        _variantSelectorHost.Content = selector;
+        _variantSelectorHost.IsVisible = _showVariantSelector;
+        UpdateHeaderVisibility();
+    }
+
     /// <summary>用同一模块的新变体视图刷新外框，不重建页面或重新聚合数据。</summary>
     public void ApplyView(WidgetView view)
     {
@@ -410,8 +535,11 @@ public sealed class BentoCardFrame : UserControl
         ContentPadding = view.ContentPadding;
         BodyVerticalAlignment = view.BodyVerticalAlignment;
         Elevated = view.Elevated;
+        FocusTone = view.FocusTone;
         FillOpacity = view.FillOpacity;
         BorderOpacity = view.BorderOpacity;
+        ApplyChrome();
+        UpdateHeaderVisibility();
     }
 
     public static BentoCardFrame Create(WidgetDescriptor descriptor, WidgetView view)
@@ -430,6 +558,7 @@ public sealed class BentoCardFrame : UserControl
             ContentPadding = view.ContentPadding,
             BodyVerticalAlignment = view.BodyVerticalAlignment,
             Elevated = view.Elevated,
+            FocusTone = view.FocusTone,
             FillOpacity = view.FillOpacity,
             BorderOpacity = view.BorderOpacity
         };
@@ -437,11 +566,75 @@ public sealed class BentoCardFrame : UserControl
 
     private void ApplyChrome()
     {
-        ThemeTokens theme = PageKit.T;
-        Color fill = _fillOpacity >= 0.999
-            ? PageKit.CardFill
-            : PageKit.Alpha(theme.Card, _fillOpacity);
-        _root.Background = PageKit.Brush(fill);
-        _root.BorderBrush = PageKit.Brush(PageKit.Alpha(theme.Line, _borderOpacity));
+        ThemeTokens theme = _cardTheme?.Tokens ?? PageKit.T;
+        CardSurface surface = _cardTheme?.Surface ?? CardSurface.Inherit;
+        _root.BorderThickness = new Thickness(_selected ? 2 : surface == CardSurface.FlatMinimal ? 0 : 1);
+        double fillOpacity = _fillOpacity;
+        if (ThemeArtwork.IsArtTheme(theme.Id) || ThemeArtwork.CustomActive)
+        {
+            // 壁纸主题下提高底板遮罩，避免原画纹理打断正文可读性。
+            fillOpacity = Math.Max(fillOpacity, 0.88);
+        }
+
+        CardMaterialTokens material = theme.Material;
+        if (fillOpacity >= 0.999)
+        {
+            fillOpacity = PageKit.CardFill.A / 255.0;
+        }
+        if (surface == CardSurface.TintedGlass) fillOpacity *= 0.94;
+
+        _root.Background = PageKit.Gradient(PageKit.Alpha(material.SurfaceTop, fillOpacity),
+            PageKit.Alpha(material.SurfaceBottom, fillOpacity), 90);
+        _root.BorderBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(PageKit.Alpha(material.TopEdge, _borderOpacity), 0),
+                new GradientStop(PageKit.Alpha(material.SideEdge, _borderOpacity), 0.22),
+                new GradientStop(PageKit.Alpha(material.BottomEdge, _borderOpacity), 1)
+            }
+        };
+        BoxShadow inset = new()
+        {
+            IsInset = true,
+            OffsetY = -3,
+            Blur = 18,
+            Color = PageKit.Alpha(Colors.Black, fillOpacity * 0.10)
+        };
+        _root.BoxShadow = _elevated
+            ? new BoxShadows(inset, [new BoxShadow { OffsetY = 5, Blur = 18, Color = PageKit.Alpha(Colors.Black, 0.14) }])
+            : new BoxShadows(inset);
+        if (surface == CardSurface.FlatMinimal)
+        {
+            _root.BoxShadow = default;
+        }
+        if (surface == CardSurface.ElevatedGlow)
+            _root.BoxShadow = new BoxShadows(inset,
+                [new BoxShadow { OffsetY = 4, Blur = 18, Color = PageKit.Alpha(theme.Accent, 0.10) }]);
+        Color? focus = surface == CardSurface.ElevatedGlow ? theme.Accent
+            : surface == CardSurface.Inherit ? _cardTheme?.HasLocalAccent == true && _focusTone is not null
+                ? theme.Accent : _focusTone : null;
+        _focusLight.Background = focus is { } tone ? PageKit.FocusLight(tone) : null;
+        _pattern.IsVisible = surface == CardSurface.TerminalGrid;
+        _pattern.Tone = PageKit.Alpha(theme.Accent, 0.14);
+        _pattern.InvalidateVisual();
+        _titleText.Foreground = PageKit.Brush(theme.Text);
+        _hintText.Foreground = PageKit.Brush(theme.Muted);
+        if (_selected) _root.BorderBrush = PageKit.Brush(theme.Accent);
+    }
+
+    private sealed class TerminalPattern : Control
+    {
+        public Color Tone { get; set; }
+        public override void Render(DrawingContext context)
+        {
+            base.Render(context);
+            IBrush ink = PageKit.Brush(Tone);
+            for (double y = 8; y < Bounds.Height; y += 14)
+                for (double x = 8; x < Bounds.Width; x += 14)
+                    context.DrawEllipse(ink, null, new Point(x, y), 0.65, 0.65);
+        }
     }
 }

@@ -92,6 +92,7 @@ public sealed class CountingInputSink : IInputSink
             _shortcuts.Process(false, virtualKey, unchecked((uint)scanCode), flags, ticks, out _);
             _holds.Release(vk, ticks);
             Enqueue(InputEventKind.KeyUp, vk, 0, 0, 0, ticks);
+            StatsRevision.Bump();
             return;
         }
 
@@ -120,6 +121,7 @@ public sealed class CountingInputSink : IInputSink
         _data.Totals.Keys++;
         Keys++;
         Enqueue(InputEventKind.KeyDown, vk, 0, 0, 0, ticks);
+        StatsRevision.Bump();
     }
 
     public void MouseButton(int button, bool down, int x, int y, long ticks)
@@ -161,6 +163,7 @@ public sealed class CountingInputSink : IInputSink
         _rate.AddClick(DateTime.Now);
         UpdatePeak(day);
         Enqueue(InputEventKind.MouseDown, button, x, y, 0, ticks);
+        StatsRevision.Bump();
     }
 
     public void Wheel(bool horizontal, int delta, long ticks)
@@ -178,6 +181,7 @@ public sealed class CountingInputSink : IInputSink
         RecordApp(day, click: false);
         WheelEvents++;
         Enqueue(InputEventKind.Wheel, 0, 0, 0, delta, ticks);
+        StatsRevision.Bump();
     }
 
     public void Move(int x, int y, long ticks)
@@ -193,6 +197,7 @@ public sealed class CountingInputSink : IInputSink
                 _data.Totals.MovePx += distance;
                 MovePixels += distance;
                 QueueMove(x, y, distance, ticks);
+                StatsRevision.Bump();
             }
         }
 
@@ -202,7 +207,16 @@ public sealed class CountingInputSink : IInputSink
     }
 
     /// <summary>锁屏/休眠/断开/退出时把未抬起的键丢弃，避免制造虚假长按。</summary>
-    public int DiscardPendingHolds() => _holds.DiscardPending();
+    public int DiscardPendingHolds()
+    {
+        int discarded = _holds.DiscardPending();
+        if (discarded > 0)
+        {
+            StatsRevision.Bump();
+        }
+
+        return discarded;
+    }
 
     /// <summary>每秒调用一次，让 APM 桶随时间衰减。</summary>
     public void TickRate() => _rate.Tick();
@@ -220,6 +234,13 @@ public sealed class CountingInputSink : IInputSink
 
         AppUsage app = ActivityAttribution.EnsureRecord(day, window);
         app.Keys++;
+        if (!day.AppInputGroups.TryGetValue(window.ProcessPath, out long[]? inputGroups))
+        {
+            inputGroups = new long[Kms.Core.Stats.InputKeyGroups.Count];
+            day.AppInputGroups[window.ProcessPath] = inputGroups;
+        }
+
+        inputGroups[Kms.Core.Stats.InputKeyGroups.Classify(virtualKey)]++;
         app.HasKeyGroups = true;
         int group = KeySemantics.Group(virtualKey);
         if ((uint)group < (uint)app.KeyGroups.Length)

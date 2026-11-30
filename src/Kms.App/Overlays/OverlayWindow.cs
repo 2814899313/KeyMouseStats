@@ -1,8 +1,10 @@
 using System.Runtime.InteropServices;
+using System.Collections.Concurrent;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Kms.App.Platform;
 
 namespace Kms.App.Overlays;
 
@@ -18,7 +20,13 @@ public class OverlayWindow : Window
     private const long WsExNoActivate = 0x08000000;
 
     private IntPtr _hwnd;
-    private bool _clickThrough;
+    private volatile bool _clickThrough;
+    private IntPtr _previousWndProc;
+
+    private const int GwlpWndProc = -4;
+    private const uint WmNcHitTest = 0x0084;
+    private static readonly ConcurrentDictionary<IntPtr, OverlayWindow> Windows = new();
+    private static readonly WindowProc WindowProcThunk = ForwardWindowMessage;
 
     protected OverlayWindow()
     {
@@ -32,6 +40,8 @@ public class OverlayWindow : Window
     }
 
     protected IntPtr Hwnd => _hwnd;
+
+    protected PixelSize PhysicalSize => OverlayPlacement.PhysicalSize(this);
 
     /// <summary>是否当前处于点击穿透。</summary>
     public bool IsClickThrough => _clickThrough;
@@ -48,8 +58,33 @@ public class OverlayWindow : Window
 
         long style = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
         style |= WsExToolWindow | WsExNoActivate;
+        if (_clickThrough)
+        {
+            style |= WsExTransparent;
+        }
+
         SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(style));
-        SetWindowPos(_hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        _previousWndProc = SetWindowLongPtr(
+            _hwnd,
+            GwlpWndProc,
+            Marshal.GetFunctionPointerForDelegate(WindowProcThunk));
+        Windows[_hwnd] = this;
+        RefreshWindowStyle();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            Windows.TryRemove(_hwnd, out _);
+            if (_previousWndProc != IntPtr.Zero)
+            {
+                SetWindowLongPtr(_hwnd, GwlpWndProc, _previousWndProc);
+                _previousWndProc = IntPtr.Zero;
+            }
+        }
+
+        base.OnClosed(e);
     }
 
     public void SetClickThrough(bool enabled)
@@ -63,7 +98,13 @@ public class OverlayWindow : Window
         long style = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
         style = enabled ? style | WsExTransparent : style & ~WsExTransparent;
         SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(style));
+        RefreshWindowStyle();
     }
+
+    protected void PlaceOnScreen(PixelPoint preferred) => OverlayPlacement.Place(this, preferred);
+
+    protected PixelPoint ClampPosition(PixelPoint preferred) =>
+        OverlayPlacement.ClampToScreen(this, preferred);
 
     protected void EnableDrag(PointerPressedEventArgs e)
     {
@@ -79,7 +120,58 @@ public class OverlayWindow : Window
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
 
+    private static IntPtr ForwardWindowMessage(
+        IntPtr hWnd,
+        uint message,
+        IntPtr wParam,
+        IntPtr lParam)
+    {
+        if (Windows.TryGetValue(hWnd, out OverlayWindow? window))
+        {
+            if (window._clickThrough && message == WmNcHitTest)
+            {
+                return new IntPtr(-1); // HTTRANSPARENT: let the window below receive the input.
+            }
+
+            if (window._previousWndProc != IntPtr.Zero)
+            {
+                return CallWindowProc(window._previousWndProc, hWnd, message, wParam, lParam);
+            }
+        }
+
+        return DefWindowProc(hWnd, message, wParam, lParam);
+    }
+
+    private void RefreshWindowStyle()
+    {
+        SetWindowPos(
+            _hwnd,
+            new IntPtr(-1),
+            0,
+            0,
+            0,
+            0,
+            0x0001 | 0x0002 | 0x0010 | 0x0020);
+    }
+
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(
         IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+    private delegate IntPtr WindowProc(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+    private static extern IntPtr CallWindowProc(
+        IntPtr previousWndProc,
+        IntPtr hWnd,
+        uint message,
+        IntPtr wParam,
+        IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DefWindowProc(
+        IntPtr hWnd,
+        uint message,
+        IntPtr wParam,
+        IntPtr lParam);
 }

@@ -5,6 +5,7 @@
 //   1. 顺序与载荷在单线程下完全正确;
 //   2. 环绕边界(容量 4)反复写满再读空不出错;
 //   3. 环满时立即丢弃并原子计数,**绝不阻塞**;
+//   3c. 80% 高水位背压:鼠标移动主动让路,高价值事件继续入队;
 //   4. 真实两线程并发下 SPSC 顺序正确、无丢失(生产者让路式重试);
 //   5. 入队/出队不产生堆分配(零 GC 压力)。
 //
@@ -54,6 +55,7 @@ internal static class RingBufferTests
         WrapAround();
         Overflow();
         BackloggedThreshold();
+        BackpressureProtection();
         ConcurrentSpSc();
         HighPollingSustained();
         AllocationSmoke();
@@ -156,6 +158,56 @@ internal static class RingBufferTests
         }
         Check(ring.IsBacklogged, "积压达到容量一半时应请求 Wake");
         Equal(ring.DroppedCount, 0, "阈值填充不应丢弃");
+    }
+
+    /// <summary>
+    /// 3c. 80% 高水位背压:鼠标移动主动让路,按键/点击/滚轮等
+    /// 高价值事件仍可入队;硬丢弃与背压丢弃分开计数。
+    /// </summary>
+    private static void BackpressureProtection()
+    {
+        EventRing ring = new EventRing(1024);
+        RawInputEvent move = Make(0, InputEventKind.Move, 0, 0, 0, 1);
+        int moves = 0;
+        while (!ring.IsUnderBackpressure && moves < ring.Capacity + 1)
+        {
+            Check(ring.TryEnqueue(ref move, true), "低于 80% 时移动应正常入队(第 " + moves + " 条)");
+            moves++;
+        }
+        Check(ring.IsUnderBackpressure, "填充到 80% 后应进入背压状态");
+        Check(moves >= 819, "80% 水位前的移动应全部保留,实际 " + moves);
+        Equal(ring.DroppedCount, 0, "达到背压水位不应产生硬丢弃");
+
+        int before = ring.PendingCount;
+        RawInputEvent droppedMove = Make(1, InputEventKind.Move, 0, 0, 0, 1);
+        Check(!ring.TryEnqueue(ref droppedMove, true), "背压期间低价值移动应立即返回 false");
+        Equal(ring.BackpressureDroppedCount, 1, "背压丢弃必须单独计数");
+        Equal(ring.DroppedCount, 0, "背压丢弃不得污染硬丢弃计数");
+        Equal(ring.PendingCount, before, "背压丢弃不应改变积压数量");
+
+        RawInputEvent key = Make(2, InputEventKind.KeyDown, 65, 0, 0, 0);
+        Check(ring.TryEnqueue(ref key), "背压期间按键必须继续入队(高价值优先)");
+        Equal(ring.PendingCount, before + 1, "按键入队后积压应增加");
+
+        while (ring.PendingCount < ring.Capacity)
+        {
+            RawInputEvent fill = Make(3, InputEventKind.Wheel, 0, 0, 0, 120);
+            Check(ring.TryEnqueue(ref fill), "高价值事件应能填满剩余容量");
+        }
+        RawInputEvent overflow = Make(4, InputEventKind.KeyDown, 66, 0, 0, 0);
+        Check(!ring.TryEnqueue(ref overflow), "环真满时按键也必须立即返回 false");
+        Equal(ring.DroppedCount, 1, "硬满丢弃应单独计数");
+        Equal(ring.TotalDroppedCount, 2, "总丢弃数应等于硬满 + 背压");
+
+        RawInputEvent[] buffer = new RawInputEvent[ring.Capacity + 8];
+        int drained = ring.Drain(buffer, buffer.Length);
+        Equal(drained, ring.Capacity, "应能一次排空全部积压");
+        Check(ring.TryEnqueue(ref move, true), "排空后移动采样应立即恢复");
+
+        ring.Clear();
+        Equal(ring.DroppedCount, 0, "Clear 应复位硬丢弃");
+        Equal(ring.BackpressureDroppedCount, 0, "Clear 应复位背压丢弃");
+        Equal(ring.TotalDroppedCount, 0, "Clear 后总丢弃应为 0");
     }
 
     /// <summary>4. 真实两线程并发:生产者让路式重试保证零丢失,消费者校验顺序。</summary>

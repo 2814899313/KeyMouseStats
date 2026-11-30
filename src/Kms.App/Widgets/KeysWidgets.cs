@@ -41,6 +41,89 @@ internal sealed class KeysWidgetModel : WidgetPageModel
     public KeysAggregate Aggregate { get; }
 }
 
+/// <summary>外设磨损与健康卡共享的生命周期快照，完成排序、极值与比例投影。</summary>
+internal sealed class PeripheralWidgetModel : WidgetPageModel
+{
+    public PeripheralWidgetModel(StatsData data) => Snapshot = PeripheralSnapshot.Build(data);
+
+    public PeripheralSnapshot Snapshot { get; }
+}
+
+internal sealed record PeripheralWearItem(
+    string Name,
+    string Kind,
+    long Count,
+    long Rated,
+    string Detail,
+    double Ratio);
+
+internal sealed class PeripheralSnapshot
+{
+    public IReadOnlyList<PeripheralWearItem> Items { get; private init; } = [];
+    public int KeyboardCount { get; private init; }
+    public int MouseCount { get; private init; }
+    public int PendingCount { get; private init; }
+    public string WorstName { get; private init; } = "--";
+    public double WorstRatio { get; private init; }
+
+    public static PeripheralSnapshot Build(StatsData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        List<PeripheralWearItem> items = [];
+        KeyboardProfile[] keyboards = data.Keyboards.Where(static profile => !profile.Pending).ToArray();
+        MouseProfile[] mice = data.Mice.Where(static profile => !profile.Pending).ToArray();
+
+        foreach (KeyboardProfile keyboard in keyboards)
+        {
+            (int vk, long count) = WorstKeyboardKey(keyboard.Keys);
+            string detail = vk == 0 ? "暂无单键数据" : $"最重单键 {PeripheralWear.KeyName(vk)} · {count:N0} 次";
+            items.Add(new PeripheralWearItem(
+                keyboard.DisplayName, "键盘", count, keyboard.Rated, detail,
+                PeripheralWear.Ratio(count, keyboard.Rated)));
+        }
+
+        foreach (MouseProfile mouse in mice)
+        {
+            bool leftWorst = PeripheralWear.Ratio(mouse.Left, mouse.RatedLeft)
+                >= PeripheralWear.Ratio(mouse.Right, mouse.RatedRight);
+            long count = leftWorst ? mouse.Left : mouse.Right;
+            long rated = leftWorst ? mouse.RatedLeft : mouse.RatedRight;
+            string detail = $"左 {mouse.Left:N0} / 右 {mouse.Right:N0} · 总 {mouse.TotalClicks:N0}";
+            items.Add(new PeripheralWearItem(
+                mouse.DisplayName, "鼠标", count, rated, detail,
+                PeripheralWear.Ratio(count, rated)));
+        }
+
+        PeripheralWearItem? worst = items.OrderByDescending(static item => item.Ratio).FirstOrDefault();
+        return new PeripheralSnapshot
+        {
+            Items = items,
+            KeyboardCount = keyboards.Length,
+            MouseCount = mice.Length,
+            PendingCount = data.Keyboards.Count(static profile => profile.Pending)
+                + data.Mice.Count(static profile => profile.Pending),
+            WorstName = worst?.Name ?? "--",
+            WorstRatio = worst?.Ratio ?? 0
+        };
+    }
+
+    private static (int Vk, long Count) WorstKeyboardKey(long[] keys)
+    {
+        int worstVk = 0;
+        long worstCount = 0;
+        for (int vk = 0; vk < keys.Length; vk++)
+        {
+            if (keys[vk] > worstCount)
+            {
+                worstCount = keys[vk];
+                worstVk = vk;
+            }
+        }
+
+        return (worstVk, worstCount);
+    }
+}
+
 internal sealed class KeysAggregate
 {
     public Dictionary<int, long> Keys { get; } = [];
@@ -143,6 +226,9 @@ internal static class KeysWidgets
             context.Scope,
             context.AppPage ?? AppPageContext.Create(context.AppFilter, context.Profile)));
 
+    private static PeripheralSnapshot ResolvePeripheral(WidgetContext context) =>
+        context.ResolveModel("peripheral", () => new PeripheralWidgetModel(context.Data)).Snapshot;
+
     public static WidgetView CreateKpiTotal(WidgetContext context)
     {
         KeysAggregate aggregate = Resolve(context).Aggregate;
@@ -226,7 +312,8 @@ internal static class KeysWidgets
             HeaderHint = string.Equals(context.VariantId, "keycaps", StringComparison.Ordinal)
                 ? "实体键帽矩阵 · 高频按键 / 按压次数 / 占比"
                 : "按击键数排序 · 右侧为占比与平均按住 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("TOP 20", PageKit.T.Accent),
+            FocusTone = PageKit.T.Accent,
+            Elevated = true,
             ContentPadding = new Thickness(16)
         };
     }
@@ -238,7 +325,7 @@ internal static class KeysWidgets
         {
             Content = new KeysComboView(model, context.Span),
             HeaderHint = "只统计带 Ctrl / Alt / Win / Shift 的组合 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("COMBO", PageKit.T.Purple),
+            FocusTone = PageKit.T.Accent,
             ContentPadding = new Thickness(16)
         };
     }
@@ -250,7 +337,6 @@ internal static class KeysWidgets
         {
             Content = new KeysHoldView(model),
             HeaderHint = "8 档直方图 · 平均与最长",
-            HeaderTrailing = PageKit.Badge("HOLD", PageKit.T.Orange),
             ContentPadding = new Thickness(16)
         };
     }
@@ -262,7 +348,7 @@ internal static class KeysWidgets
         {
             Content = new KeysKeyboardView(model),
             HeaderHint = "物理键位聚合 · 32px 扫描码归一 · 没有扫描码的记录不会伪造键位",
-            HeaderTrailing = PageKit.Badge("LAYOUT", PageKit.T.Cyan),
+            FocusTone = PageKit.T.Accent,
             ContentPadding = new Thickness(16)
         };
     }
@@ -274,7 +360,6 @@ internal static class KeysWidgets
         {
             Content = new KeysGroupView(model),
             HeaderHint = "六类语义分组 · 用于看操作习惯",
-            HeaderTrailing = PageKit.Badge("MIX", PageKit.T.Green),
             ContentPadding = new Thickness(16)
         };
     }
@@ -283,9 +368,9 @@ internal static class KeysWidgets
     {
         return new WidgetView
         {
-            Content = new PeripheralWearView(context.Data),
+            Content = new PeripheralWearView(ResolvePeripheral(context)),
             HeaderHint = "全生命周期物理累计（不受全局时间范围限制） · 按额定次数估算",
-            HeaderTrailing = PageKit.Badge("WEAR", PageKit.T.Orange),
+            FocusTone = PageKit.T.Accent,
             ContentPadding = new Thickness(16)
         };
     }
@@ -294,9 +379,8 @@ internal static class KeysWidgets
     {
         return new WidgetView
         {
-            Content = new PeripheralHealthView(context.Data),
+            Content = new PeripheralHealthView(ResolvePeripheral(context)),
             HeaderHint = "全生命周期物理累计（不受全局时间范围限制）",
-            HeaderTrailing = PageKit.Badge("SUMMARY", PageKit.T.Cyan),
             ContentPadding = new Thickness(16)
         };
     }
@@ -317,7 +401,6 @@ internal static class KeysWidgets
         {
             Content = notes,
             HeaderHint = "磨损只是使用强度参考",
-            HeaderTrailing = PageKit.Badge("NOTE", PageKit.T.Purple),
             ContentPadding = new Thickness(16)
         };
     }
@@ -376,6 +459,7 @@ internal sealed class KeysRankingView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         KeysAggregate aggregate = _model.Aggregate;
         List<Control> rows = [];
         if (aggregate.Keys.Count == 0)
@@ -441,6 +525,7 @@ internal sealed class KeysComboView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         List<Control> rows = [];
         KeysAggregate aggregate = _model.Aggregate;
         if (aggregate.Combos.Count == 0)
@@ -482,6 +567,7 @@ internal sealed class KeysHoldView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         KeysAggregate aggregate = _model.Aggregate;
         if (aggregate.HoldCount == 0)
@@ -518,6 +604,7 @@ internal sealed class KeysKeyboardView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         StackPanel filters = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
         (string Label, int Layout)[] layouts =
@@ -570,6 +657,7 @@ internal sealed class KeysGroupView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         long[] counts = new long[6];
         foreach ((int vk, long count) in _model.Aggregate.Keys)
@@ -587,20 +675,20 @@ internal sealed class KeysGroupView : UserControl
         for (int i = 0; i < counts.Length; i++)
         {
             _body.Children.Add(PageKit.LegendDot(colors[i], labels[i], $"{counts[i] * 100.0 / total:0.#}%"));
-            _body.Children.Add(new PageKit.Proportion(counts[i] / (double)total, colors[i]) { Height = 6 });
+            _body.Children.Add(new PageKit.Proportion(counts[i] / (double)total, colors[i]) { Height = 9 });
         }
     }
 }
 
 internal sealed class PeripheralWearView : UserControl
 {
-    private readonly StatsData _data;
+    private readonly PeripheralSnapshot _snapshot;
     private readonly StackPanel _body = new() { Spacing = 4 };
     private double _lastHeight = -1;
 
-    public PeripheralWearView(StatsData data)
+    public PeripheralWearView(PeripheralSnapshot snapshot)
     {
-        _data = data;
+        _snapshot = snapshot;
         Content = _body;
         Build();
         SizeChanged += (_, _) =>
@@ -614,54 +702,46 @@ internal sealed class PeripheralWearView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _lastHeight = Bounds.Height;
         _body.Children.Clear();
-        if (_data.Keyboards.Count == 0 && _data.Mice.Count == 0)
+        if (_snapshot.KeyboardCount == 0 && _snapshot.MouseCount == 0 && _snapshot.PendingCount == 0)
         {
             _body.Children.Add(PageKit.Empty("还没有外设档案；插拔键盘/鼠标后会自动建立"));
             return;
         }
 
         bool compact = Bounds.Height is > 0 and < 220;
-        int keyboardLimit = compact ? 1 : 3;
-        int mouseLimit = compact ? 1 : 2;
         int rows = 0;
-        foreach (KeyboardProfile keyboard in _data.Keyboards.Where(profile => !profile.Pending).Take(keyboardLimit))
+        foreach (PeripheralWearItem item in _snapshot.Items
+                     .Where(static item => item.Kind == "键盘")
+                     .Take(compact ? 1 : 3))
         {
-            (int worstVk, long worstCount) = WorstKeyboardKey(keyboard);
-            string detail = worstVk == 0
-                ? "暂无单键数据"
-                : $"最重单键 {PeripheralWear.KeyName(worstVk)} · {worstCount:N0} 次";
             if (rows++ > 0)
             {
                 _body.Children.Add(PageKit.Divider());
             }
 
-            _body.Children.Add(WearRow(keyboard.DisplayName, "键盘", worstCount, keyboard.Rated, detail, PageKit.T.Cyan));
+            _body.Children.Add(WearRow(item, PageKit.T.Cyan));
         }
 
-        foreach (MouseProfile mouse in _data.Mice.Where(profile => !profile.Pending).Take(mouseLimit))
+        foreach (PeripheralWearItem item in _snapshot.Items
+                     .Where(static item => item.Kind == "鼠标")
+                     .Take(compact ? 1 : 2))
         {
-            double leftRatio = PeripheralWear.Ratio(mouse.Left, mouse.RatedLeft);
-            double rightRatio = PeripheralWear.Ratio(mouse.Right, mouse.RatedRight);
-            bool leftWorst = leftRatio >= rightRatio;
-            long count = leftWorst ? mouse.Left : mouse.Right;
-            long rated = leftWorst ? mouse.RatedLeft : mouse.RatedRight;
-            string detail = $"左 {mouse.Left:N0} / 右 {mouse.Right:N0} · 总 {mouse.TotalClicks:N0}";
             if (rows++ > 0)
             {
                 _body.Children.Add(PageKit.Divider());
             }
 
-            _body.Children.Add(WearRow(mouse.DisplayName, "鼠标", count, rated, detail, PageKit.T.Orange));
+            _body.Children.Add(WearRow(item, PageKit.T.Orange));
         }
 
         _body.Children.Add(PageKit.Muted("磨损百分比是估算值，可在后续设置页修改额定次数。", 9));
     }
 
-    private static Control WearRow(string name, string kind, long count, long rated, string detail, Color tone)
+    private static Control WearRow(PeripheralWearItem item, Color tone)
     {
-        double ratio = PeripheralWear.Ratio(count, rated);
         Grid row = new()
         {
             ColumnDefinitions = new ColumnDefinitions("1.1*,1.5*,Auto"),
@@ -675,40 +755,24 @@ internal sealed class PeripheralWearView : UserControl
             Spacing = 6,
             Children =
             {
-                PageKit.Label(name, 11.5, PageKit.T.Text, FontWeight.SemiBold, 220, TextTrimming.CharacterEllipsis),
-                PageKit.Badge(kind, tone)
+                 PageKit.Label(item.Name, 11.5, PageKit.T.Text, FontWeight.SemiBold, 220, TextTrimming.CharacterEllipsis),
+                 PageKit.Badge(item.Kind, tone)
             }
         });
-        info.Children.Add(PageKit.Label(detail, 9, PageKit.T.Muted, null, 280, TextTrimming.CharacterEllipsis));
+        info.Children.Add(PageKit.Label(item.Detail, 9, PageKit.T.Muted, null, 280, TextTrimming.CharacterEllipsis));
         row.Children.Add(info);
 
         StackPanel meter = new() { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        meter.Children.Add(new PageKit.Proportion(Math.Min(1, ratio), tone) { Height = 7 });
-        meter.Children.Add(PageKit.Muted($"累计 {PageKit.FormatCount(count)} / 额定 {PageKit.FormatCount(rated)}", 9));
+        meter.Children.Add(new PageKit.Proportion(Math.Min(1, item.Ratio), tone) { Height = 9 });
+        meter.Children.Add(PageKit.Muted($"累计 {PageKit.FormatCount(item.Count)} / 额定 {PageKit.FormatCount(item.Rated)}", 9));
         Grid.SetColumn(meter, 1);
         row.Children.Add(meter);
 
-        Avalonia.Controls.TextBlock percent = PageKit.Label($"{ratio * 100:0.##}%", 17, tone, FontWeight.SemiBold);
+        Avalonia.Controls.TextBlock percent = PageKit.Label($"{item.Ratio * 100:0.##}%", 17, tone, FontWeight.SemiBold);
         percent.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(percent, 2);
         row.Children.Add(percent);
         return row;
-    }
-
-    private static (int Vk, long Count) WorstKeyboardKey(KeyboardProfile keyboard)
-    {
-        int worstVk = 0;
-        long worstCount = 0;
-        for (int vk = 0; vk < keyboard.Keys.Length; vk++)
-        {
-            if (keyboard.Keys[vk] > worstCount)
-            {
-                worstCount = keyboard.Keys[vk];
-                worstVk = vk;
-            }
-        }
-
-        return (worstVk, worstCount);
     }
 }
 
@@ -716,69 +780,26 @@ internal sealed class PeripheralHealthView : UserControl
 {
     private readonly StackPanel _body = new() { Spacing = 6 };
 
-    public PeripheralHealthView(StatsData data)
+    public PeripheralHealthView(PeripheralSnapshot snapshot)
     {
         Content = _body;
-        List<KeyboardProfile> keyboards = data.Keyboards.Where(profile => !profile.Pending).ToList();
-        List<MouseProfile> mice = data.Mice.Where(profile => !profile.Pending).ToList();
-        if (keyboards.Count == 0 && mice.Count == 0)
+        if (snapshot.KeyboardCount == 0 && snapshot.MouseCount == 0)
         {
             _body.Children.Add(PageKit.Empty("还没有可估算的外设"));
             return;
         }
 
-        int pending = data.Keyboards.Count(profile => profile.Pending) + data.Mice.Count(profile => profile.Pending);
-        string worstName = "--";
-        double worstRatio = 0;
-        foreach (KeyboardProfile keyboard in keyboards)
-        {
-            (_, long worstCount) = WorstKeyboardKey(keyboard);
-            double ratio = PeripheralWear.Ratio(worstCount, keyboard.Rated);
-            if (ratio >= worstRatio)
-            {
-                worstRatio = ratio;
-                worstName = keyboard.DisplayName;
-            }
-        }
-
-        foreach (MouseProfile mouse in mice)
-        {
-            double ratio = Math.Max(PeripheralWear.Ratio(mouse.Left, mouse.RatedLeft),
-                PeripheralWear.Ratio(mouse.Right, mouse.RatedRight));
-            if (ratio >= worstRatio)
-            {
-                worstRatio = ratio;
-                worstName = mouse.DisplayName;
-            }
-        }
-
-        _body.Children.Add(PageKit.StatRow("键盘", $"{keyboards.Count} 台", PageKit.T.Cyan));
-        _body.Children.Add(PageKit.StatRow("鼠标", $"{mice.Count} 个", PageKit.T.Orange));
-        _body.Children.Add(PageKit.StatRow("待确认", $"{pending} 个", PageKit.T.Muted));
+        _body.Children.Add(PageKit.StatRow("键盘", $"{snapshot.KeyboardCount} 台", PageKit.T.Cyan));
+        _body.Children.Add(PageKit.StatRow("鼠标", $"{snapshot.MouseCount} 个", PageKit.T.Orange));
+        _body.Children.Add(PageKit.StatRow("待确认", $"{snapshot.PendingCount} 个", PageKit.T.Muted));
         _body.Children.Add(PageKit.Divider());
-        _body.Children.Add(PageKit.StatRow("最高磨损", worstName, PageKit.T.Red));
-        _body.Children.Add(new PageKit.Proportion(Math.Min(1, worstRatio), PageKit.T.Red)
+        _body.Children.Add(PageKit.StatRow("最高磨损", snapshot.WorstName, PageKit.T.Red));
+        _body.Children.Add(new PageKit.Proportion(Math.Min(1, snapshot.WorstRatio), PageKit.T.Red)
         {
             Height = 8,
             Margin = new Thickness(0, 2)
         });
-        _body.Children.Add(PageKit.StatRow("最高比例", $"{worstRatio * 100:0.##}%", PageKit.T.Red));
-    }
-
-    private static (int Vk, long Count) WorstKeyboardKey(KeyboardProfile keyboard)
-    {
-        int worstVk = 0;
-        long worstCount = 0;
-        for (int vk = 0; vk < keyboard.Keys.Length; vk++)
-        {
-            if (keyboard.Keys[vk] > worstCount)
-            {
-                worstCount = keyboard.Keys[vk];
-                worstVk = vk;
-            }
-        }
-
-        return (worstVk, worstCount);
+        _body.Children.Add(PageKit.StatRow("最高比例", $"{snapshot.WorstRatio * 100:0.##}%", PageKit.T.Red));
     }
 }
 
@@ -790,21 +811,21 @@ internal sealed class HoldChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         string[] labels = ["<50", "100", "200", "500", "1s", "2s", "5s", "≥5s"];
         long max = Math.Max(1, _buckets.Max());
-        double gap = 8;
+        double gap = Math.Min(6, Bounds.Width / 8 * 0.16);
         double width = Math.Max(8, (Bounds.Width - gap * 7) / 8);
         for (int i = 0; i < 8; i++)
         {
             double x = i * (width + gap);
-            double height = Math.Max(3, (Bounds.Height - 22) * _buckets[i] / max);
+            double height = Math.Max(0, (Bounds.Height - 22) * _buckets[i] / max);
             Color tone = i < 3 ? theme.Accent : i < 5 ? theme.Cyan : i < 7 ? theme.Orange : theme.Red;
-            context.FillRectangle(PageKit.Brush(PageKit.Alpha(tone, 0.18)),
+            context.FillRectangle(PageKit.Brush(theme.Material.Track),
                 new Rect(x, 0, width, Math.Max(3, Bounds.Height - 22)), 4);
-            context.FillRectangle(PageKit.Gradient(PageKit.Alpha(tone, 0.45), tone, 90),
-                new Rect(x, Bounds.Height - 22 - height, width, height), 4);
+            ChartInk.Column(context, new Rect(x, Bounds.Height - 22 - height, width, height), tone, 5);
             Kms.Render.Primitives.TextBlock.DrawText(
                 context, labels[i], new Point(x + width / 2 - 9, Bounds.Height - 17),
                 8.5, PageKit.Brush(theme.Muted), Kms.Render.Primitives.TextBlock.NumericFamily, maxWidth: 26);
@@ -825,6 +846,7 @@ internal sealed class KeyboardHeat : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         KeyCapGridGeometry geometry = KeyCapGrid.Measure(
             new Rect(0, 0, Bounds.Width, Bounds.Height), _layout, padding: 4, gap: 2);

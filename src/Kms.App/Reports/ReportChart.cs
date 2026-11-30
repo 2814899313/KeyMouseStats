@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Kms.Render.Primitives;
 using Kms.Render.Theming;
+using Kms.Render.Tokens;
 
 namespace Kms.App.Reports;
 
@@ -24,13 +25,14 @@ internal sealed class ReportChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = CardThemeScope.Enter(this);
         base.Render(context);
         if (_values.Count == 0)
         {
             return;
         }
 
-        var theme = ThemeManager.Current;
+        var theme = CardThemeScope.Current?.Tokens ?? ThemeManager.Current;
         Rect plot = new(34, 10, Math.Max(1, Bounds.Width - 48), Math.Max(1, Bounds.Height - 34));
         IBrush muted = new SolidColorBrush(theme.Muted);
 
@@ -58,7 +60,7 @@ internal sealed class ReportChart : Control
                 }
 
                 context.DrawGeometry(
-                    new LinearGradientBrush
+                    theme.ChartFinish != ChartFinish.Inherit ? ChartInk.Area(_color) : new LinearGradientBrush
                     {
                         StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
                         EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),

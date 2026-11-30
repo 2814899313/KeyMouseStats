@@ -19,6 +19,9 @@ public sealed class StatsData : IDataContext
 
     public Dictionary<string, DayRecord> History { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Latest process-wide live-data revision observed by this data context.</summary>
+    public long Revision => StatsRevision.Value;
+
     IDictionary<string, DayRecord> IDataContext.History => History;
 
     public StatsTotals Totals { get; } = new();

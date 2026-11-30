@@ -183,13 +183,19 @@ public sealed class BentoGridPanel : Panel
     protected override Size ArrangeOverride(Size finalSize)
     {
         Size viewport = ResolveViewport(finalSize);
+        double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
         for (int i = 0; i < Children.Count; i++)
         {
             Control child = Children[i];
             Rect cell = CellFor(viewport, child);
-            double width = Math.Max(0, Math.Min(cell.Width, finalSize.Width - cell.X));
-            double height = Math.Max(0, Math.Min(cell.Height, finalSize.Height - cell.Y));
-            child.Arrange(new Rect(cell.X, cell.Y, width, height));
+            // 先对齐两个端点再求宽高，避免 Avalonia 分别舍入坐标与尺寸后越界一个物理像素。
+            double rightEdge = Math.Floor(viewport.Width * scale + 1e-7) / scale;
+            double bottomEdge = Math.Floor(viewport.Height * scale + 1e-7) / scale;
+            double left = Math.Clamp(Math.Round(cell.X * scale) / scale, 0, rightEdge);
+            double top = Math.Clamp(Math.Round(cell.Y * scale) / scale, 0, bottomEdge);
+            double right = Math.Clamp(Math.Round(cell.Right * scale) / scale, left, rightEdge);
+            double bottom = Math.Clamp(Math.Round(cell.Bottom * scale) / scale, top, bottomEdge);
+            child.Arrange(new Rect(left, top, right - left, bottom - top));
         }
 
         return finalSize;

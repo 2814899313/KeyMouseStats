@@ -183,7 +183,7 @@ namespace KeyMouseStats
         private readonly EventClock _clock = new EventClock();
         private readonly RawInputEvent[] _buffer = new RawInputEvent[BatchSize];
         private readonly WriteBatch _batch = new WriteBatch();
-        private readonly ManualResetEvent _signal = new ManualResetEvent(false);
+        private readonly AutoResetEvent _signal = new AutoResetEvent(false);
         private readonly HashSet<string> _dayWindowKeys = new HashSet<string>(StringComparer.Ordinal);
 
         private Thread _thread;
@@ -195,6 +195,8 @@ namespace KeyMouseStats
         private LiveBurst _burst;
         private long _lastEventMs;
         private long _droppedReported;
+        private long _backpressureDroppedReported;
+        private long _lastDropLogTick;
 
         /// <summary>窗口解析器。测试可替换为假实现,避免依赖真实窗口。</summary>
         internal Func<IntPtr, ForegroundApp.WindowInfo> ResolveWindow = ForegroundApp.ResolveWindowByHwnd;
@@ -331,9 +333,16 @@ namespace KeyMouseStats
         private void ReportDrops()
         {
             long dropped = _ring.DroppedCount;
-            if (dropped == _droppedReported) return;
+            long backpressure = _ring.BackpressureDroppedCount;
+            if (dropped == _droppedReported && backpressure == _backpressureDroppedReported) return;
+            // 高频背压下每批都写日志会把磁盘打满;最多 5 秒记一行累计值。
+            if (HookWatchdog.Elapsed(Environment.TickCount, _lastDropLogTick) < 5000) return;
+            _lastDropLogTick = Environment.TickCount;
             _droppedReported = dropped;
-            AppendDiag("环满丢弃累计 " + dropped + " 条(写线程跟不上,计数可能偏小)");
+            _backpressureDroppedReported = backpressure;
+            AppendDiag("环丢弃累计:硬满 " + dropped + " 条 · 背压(鼠标移动) " + backpressure
+                + " 条 · 入队 " + _ring.EnqueuedCount
+                + (dropped > 0 ? "(写线程跟不上,计数可能偏小)" : ""));
         }
 
         /// <summary>信号量唤醒写线程(由 Flush/定时器调用)。重复调用合并成一次 Set。</summary>
@@ -532,7 +541,7 @@ namespace KeyMouseStats
 
         private void CountMove(RawInputEvent item)
         {
-            double distance = item.Delta;
+            double distance = item.MoveDistance > 0 ? item.MoveDistance : item.Delta;
             if (distance <= 0) return;
             _batch.MovePx += distance;
             if (_session != null) _session.MovePx += distance;
@@ -964,12 +973,12 @@ namespace KeyMouseStats
         }
 
         /// <summary>钩子热路径唯一入口。未启动时是一次字段判断,零分配。</summary>
-        internal static void Enqueue(int kind, IntPtr hwnd, int vkOrButton, int x, int y, int delta, long ticks)
+        internal static bool Enqueue(int kind, IntPtr hwnd, int vkOrButton, int x, int y, int delta, long ticks)
         {
             // 示例预览模式:绝不把假事件写进 SQLite。
-            if (SampleData.Active) return;
+            if (SampleData.Active) return true;
             EventRing ring = _ring;
-            if (ring == null) return;
+            if (ring == null) return true;
             RawInputEvent item = new RawInputEvent();
             item.TimestampTicks = ticks;
             item.Hwnd = hwnd;
@@ -978,8 +987,32 @@ namespace KeyMouseStats
             item.X = x;
             item.Y = y;
             item.Delta = delta;
-            ring.TryEnqueue(ref item);
+            // 鼠标移动是高频低价值采样:环超过 80% 时主动让路,
+            // 保证按键/点击/滚轮/会话边界这些高价值事件不会被移动洪峰挤掉。
+            bool accepted = kind == InputEventKind.Move
+                ? ring.TryEnqueue(ref item, true)
+                : ring.EnqueuePreservingEdges(ref item, false);
             if (ring.IsBacklogged) Wake();
+            return accepted;
+        }
+
+        /// <summary>精确 Shadow Move;应急空间保证它不越过后续关键边沿,并保留浮点积分。</summary>
+        internal static bool EnqueueMove(double distance, int x, int y, long ticks)
+        {
+            if (SampleData.Active || _ring == null) return true;
+            RawInputEvent item = new RawInputEvent();
+            item.TimestampTicks = ticks; item.Kind = InputEventKind.Move;
+            item.X = x; item.Y = y; item.MoveDistance = distance;
+            EventRing ring = _ring;
+            bool accepted;
+            if (ring.IsUnderBackpressure)
+            {
+                ring.EnqueuePreservingOrder(ref item);
+                accepted = true;
+            }
+            else accepted = ring.TryEnqueue(ref item, false);
+            if (ring.IsBacklogged) Wake();
+            return accepted;
         }
 
         /// <summary>主动唤醒写线程;重复调用由 DbWriter.Wake 合并。</summary>
@@ -1133,9 +1166,12 @@ namespace KeyMouseStats
         internal static bool Start() { return false; }
         internal static bool Start(string dataRoot) { return false; }
 
-        internal static void Enqueue(int kind, IntPtr hwnd, int vkOrButton, int x, int y, int delta, long ticks)
+        internal static bool Enqueue(int kind, IntPtr hwnd, int vkOrButton, int x, int y, int delta, long ticks)
         {
+            return true;
         }
+
+        internal static bool EnqueueMove(double distance, int x, int y, long ticks) { return true; }
 
         internal static void Wake() { }
 

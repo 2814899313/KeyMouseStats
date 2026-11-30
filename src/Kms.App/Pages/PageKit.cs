@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Kms.Core.Model;
 using Kms.App.Theming;
+using Kms.App.Widgets;
 using Kms.Render.Primitives;
 using Kms.Render.Theming;
 using Kms.Render.Tokens;
@@ -19,11 +20,11 @@ namespace Kms.App.Pages;
 /// </summary>
 internal static class PageKit
 {
-    public static ThemeTokens T => ThemeManager.Current;
+    public static ThemeTokens T => CardThemeScope.Current?.Tokens ?? ThemeManager.Current;
 
     /// <summary>美术主题下卡片保留一点透明度，让皮肤原画透上来；纯色主题保持不透明。</summary>
     public static Color CardFill =>
-        ThemeArtwork.IsArtTheme(T.Id) || ThemeArtwork.CustomActive ? Alpha(T.Card, 0.88) : T.Card;
+        ThemeArtwork.IsArtTheme(T.Id) || ThemeArtwork.CustomActive ? Alpha(T.Card, 0.94) : T.Card;
 
     public static IBrush CardBrush => Brush(CardFill);
 
@@ -48,6 +49,7 @@ internal static class PageKit
     {
         (double sx, double sy, double ex, double ey) = angle switch
         {
+            90 => (0d, 0d, 0d, 1d),
             <= 45 => (0d, 0d, 1d, 0d),
             <= 135 => (0d, 0d, 1d, 1d),
             <= 225 => (1d, 0d, 0d, 1d),
@@ -66,6 +68,20 @@ internal static class PageKit
             }
         };
     }
+
+    public static IBrush FocusLight(Color tone) => new RadialGradientBrush
+    {
+        Center = new RelativePoint(0.22, 0.03, RelativeUnit.Relative),
+        GradientOrigin = new RelativePoint(0.22, 0.03, RelativeUnit.Relative),
+        RadiusX = new RelativeScalar(0.85, RelativeUnit.Relative),
+        RadiusY = new RelativeScalar(0.95, RelativeUnit.Relative),
+        GradientStops =
+        {
+            new GradientStop(Alpha(tone, 0.12), 0),
+            new GradientStop(Alpha(tone, 0.035), 0.55),
+            new GradientStop(Alpha(tone, 0), 1)
+        }
+    };
 
     public static BoxShadows Shadow(double blur = 30, double y = 12, double alpha = 0.22) =>
         new(new BoxShadow
@@ -213,6 +229,7 @@ internal static class PageKit
 
     public static Border Card(Control child, double padding = 16, double? radius = null, bool hoverGlow = false)
     {
+        ThemeTokens theme = T;
         Border border = new()
         {
             Background = CardBrush,
@@ -228,11 +245,11 @@ internal static class PageKit
         {
             border.PointerEntered += (_, _) =>
             {
-                border.BorderBrush = Brush(Alpha(T.Accent, 0.55));
+                border.BorderBrush = Brush(Alpha(theme.Accent, 0.55));
             };
             border.PointerExited += (_, _) =>
             {
-                border.BorderBrush = Brush(Alpha(T.Line, 0.9));
+                border.BorderBrush = Brush(Alpha(theme.Line, 0.9));
             };
         }
 
@@ -286,9 +303,10 @@ internal static class PageKit
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(i == 0 ? 0 : 12, 2, i == items.Length - 1 ? 0 : 12, 2)
             };
-            cell.Children.Add(Label(items[i].Label, 9, T.Muted));
-            cell.Children.Add(Label(items[i].Value, 18, items[i].Color, FontWeight.SemiBold, null,
-                TextTrimming.CharacterEllipsis));
+            cell.Children.Add(Label(items[i].Label, 10, T.Muted));
+            HeroValue number = new(items[i].Value, items[i].Color) { Height = 32 };
+            number.SetSize(26);
+            cell.Children.Add(number);
             Grid.SetColumn(cell, i);
             grid.Children.Add(cell);
 
@@ -414,6 +432,9 @@ internal static class PageKit
         string? sub = null,
         bool keycap = false)
     {
+        // 排行条统一使用主色的明度梯度；高饱和色只留给分类、选中态与异常提示。
+        _ = color;
+        Color rankColor = Alpha(T.Accent, Math.Clamp(0.92 - (rank - 1) * 0.08, 0.35, 0.92));
         Grid row = new()
         {
             ColumnDefinitions = new ColumnDefinitions("28,Auto,*,Auto"),
@@ -425,17 +446,17 @@ internal static class PageKit
             Width = 20,
             Height = 20,
             CornerRadius = new CornerRadius(6),
-            Background = Brush(rank <= 3 ? Alpha(color, 0.20) : Alpha(T.Line, 0.18)),
+            Background = Brush(rank <= 3 ? Alpha(rankColor, 0.20) : Alpha(T.Line, 0.18)),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = Label(rank.ToString("00", CultureInfo.InvariantCulture), 9,
-                rank <= 3 ? color : T.Muted, FontWeight.SemiBold)
+            Child = Label(rank.ToString("00", CultureInfo.InvariantCulture), 9.5,
+                rank <= 3 ? rankColor : T.Muted, FontWeight.SemiBold)
         };
         badge.Child = new AvaloniaText
         {
             Text = rank.ToString("00", CultureInfo.InvariantCulture),
-            FontSize = 9,
+            FontSize = 9.5,
             FontWeight = FontWeight.SemiBold,
-            Foreground = Brush(rank <= 3 ? color : T.Muted),
+            Foreground = Brush(rank <= 3 ? rankColor : T.Muted),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -471,17 +492,17 @@ internal static class PageKit
         };
         barArea.Children.Add(new Border
         {
-            Height = 7,
-            CornerRadius = new CornerRadius(4),
-            Background = Brush(Alpha(T.Line, 0.22))
+            Height = 9,
+            CornerRadius = new CornerRadius(5),
+            Background = Brush(T.Material.Track)
         });
         Border fill = new()
         {
-            Height = 7,
-            CornerRadius = new CornerRadius(4),
+            Height = 9,
+            CornerRadius = new CornerRadius(5),
             HorizontalAlignment = HorizontalAlignment.Left,
             Width = 2,
-            Background = Gradient(Alpha(color, 0.55), color, 0),
+            Background = Gradient(Alpha(rankColor, 0.55), rankColor, 0),
             BoxShadow = Shadow(10, 0, 0.10)
         };
         barArea.Children.Add(fill);
@@ -497,10 +518,10 @@ internal static class PageKit
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        right.Children.Add(Label(value, 11, T.Text, FontWeight.SemiBold));
+        right.Children.Add(Label(value, 11.5, T.Text, FontWeight.SemiBold));
         if (!string.IsNullOrEmpty(sub))
         {
-            right.Children.Add(Label(sub, 9, T.Muted));
+            right.Children.Add(Label(sub, 9.5, T.Muted));
         }
 
         Grid.SetColumn(right, 3);
@@ -701,6 +722,7 @@ internal static class PageKit
 
         public override void Render(DrawingContext context)
         {
+            using var cardTheme = CardThemeScope.Enter(this);
             base.Render(context);
             if (_values.Count == 0)
             {
@@ -724,7 +746,8 @@ internal static class PageKit
                     path.EndFigure(true);
                 }
 
-                context.DrawGeometry(Gradient(Alpha(_color, 0.30), Alpha(_color, 0.02), 90), null, area);
+                context.DrawGeometry(T.ChartFinish == ChartFinish.Inherit
+                    ? Gradient(Alpha(_color, 0.30), Alpha(_color, 0.02), 90) : ChartInk.Area(_color), null, area);
             }
 
             Sparkline.Draw(context, geometry, _color, 1.5);
@@ -748,6 +771,7 @@ internal static class PageKit
 
         public override void Render(DrawingContext context)
         {
+            using var cardTheme = CardThemeScope.Enter(this);
             base.Render(context);
             Rect bounds = new(0, 0, Bounds.Width, Bounds.Height);
             DonutGeometry geometry = Donut.Measure(bounds, _slices, thicknessRatio: 0.24);
@@ -769,22 +793,23 @@ internal static class PageKit
 
         public override void Render(DrawingContext context)
         {
+            using var cardTheme = CardThemeScope.Enter(this);
             base.Render(context);
             if (_values.Length == 0)
             {
                 return;
             }
 
-            double gap = 3;
+            double gap = Math.Min(2, Bounds.Width / Math.Max(1, _values.Length) * 0.18);
             double width = Math.Max(1, (Bounds.Width - gap * (_values.Length - 1)) / _values.Length);
             double max = Math.Max(1, _values.Max());
             for (int i = 0; i < _values.Length; i++)
             {
-                double height = Math.Max(3, Bounds.Height * Math.Clamp(_values[i] / max, 0, 1));
+                double fraction = double.IsFinite(_values[i]) ? Math.Clamp(_values[i] / max, 0, 1) : 0;
+                double height = Bounds.Height * fraction;
                 double x = i * (width + gap);
-                double alpha = 0.16 + 0.84 * Math.Clamp(_values[i] / max, 0, 1);
-                context.FillRectangle(Brush(Alpha(_color, alpha)),
-                    new Rect(x, Bounds.Height - height, width, height), 3);
+                context.FillRectangle(Brush(T.Material.Track), new Rect(x, 0, width, Bounds.Height), 3);
+                ChartInk.Column(context, new Rect(x, Bounds.Height - height, width, height), _color);
             }
         }
     }
@@ -803,10 +828,13 @@ internal static class PageKit
 
         public override void Render(DrawingContext context)
         {
+            using var cardTheme = CardThemeScope.Enter(this);
             base.Render(context);
-            context.FillRectangle(Brush(Alpha(T.Line, 0.22)), new Rect(0, 0, Bounds.Width, Bounds.Height), 3);
-            context.FillRectangle(Gradient(Alpha(_color, 0.55), _color, 0),
-                new Rect(0, 0, Bounds.Width * _fraction, Bounds.Height), 3);
+            double radius = Math.Max(0, Bounds.Height / 2);
+            context.FillRectangle(Brush(T.Material.Track), new Rect(0, 0, Bounds.Width, Bounds.Height), (float)radius);
+            context.FillRectangle(T.ChartFinish == ChartFinish.Inherit
+                    ? Gradient(Alpha(_color, 0.55), _color, 0) : ChartInk.DataBrush(_color, horizontal: true),
+                new Rect(0, 0, Bounds.Width * _fraction, Bounds.Height), (float)radius);
         }
     }
 
@@ -877,10 +905,19 @@ internal static class PageKit
             RenderPage();
         }
 
+        public int CurrentPage => _page;
+
+        public void RestorePage(int page)
+        {
+            _page = Math.Clamp(page, 0, Math.Max(0, PageCount - 1));
+            RenderPage();
+        }
+
         private int PageCount => Math.Max(1, (_items.Count + _pageSize - 1) / _pageSize);
 
         private void RenderPage()
         {
+            using var cardTheme = CardThemeScope.Enter(this);
             _body.Children.Clear();
             int start = _page * _pageSize;
             for (int i = start; i < Math.Min(_items.Count, start + _pageSize); i++)

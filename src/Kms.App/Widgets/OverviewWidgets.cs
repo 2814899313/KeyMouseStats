@@ -34,6 +34,7 @@ internal enum KpiKind
 internal sealed class OverviewWidgetModel : WidgetPageModel
 {
     private readonly Dictionary<int, long> _keyCounts = [];
+    private readonly Dictionary<KpiKind, KpiBenchmark?> _benchmarks = [];
 
     public OverviewWidgetModel(
         StatsData data,
@@ -57,6 +58,10 @@ internal sealed class OverviewWidgetModel : WidgetPageModel
             .ThenBy(static pair => pair.Key)
             .ToList();
         InsightText = BuildInsightText();
+        foreach (KpiKind kind in new[] { KpiKind.Keys, KpiKind.Clicks, KpiKind.Active })
+        {
+            _benchmarks[kind] = ComputeBenchmark(kind);
+        }
     }
 
     public AppPageContext AppContext { get; }
@@ -191,9 +196,7 @@ internal sealed class OverviewWidgetModel : WidgetPageModel
                $"实时键 {keysPerMinute:N0} / 点 {clicksPerMinute:N0}";
     }
 
-    public string KeysBaselineText => ComputeBaseline(keys: true);
-
-    public string ActiveBaselineText => ComputeBaseline(keys: false);
+    public KpiBenchmark? Benchmark(KpiKind kind) => _benchmarks.GetValueOrDefault(kind);
 
     private string BuildInsightText()
     {
@@ -215,8 +218,13 @@ internal sealed class OverviewWidgetModel : WidgetPageModel
                $"活跃日均击键 {FormatCount(daily)}";
     }
 
-    private string ComputeBaseline(bool keys)
+    private KpiBenchmark? ComputeBenchmark(KpiKind kind)
     {
+        if (IsAppFiltered || !Scope.IsToday)
+        {
+            return null;
+        }
+
         DateTime end = Scope.Start;
         List<double> values = [];
         foreach (DayRecord day in Data.History.Values)
@@ -226,20 +234,19 @@ internal sealed class OverviewWidgetModel : WidgetPageModel
                 continue;
             }
 
-            values.Add(keys ? day.Keys : day.ActiveSeconds);
+            values.Add(kind switch { KpiKind.Clicks => day.Clicks, KpiKind.Active => day.ActiveSeconds, _ => day.Keys });
         }
 
         if (values.Count < 7)
         {
-            return "";
+            return null;
         }
 
         values.Sort();
         double p50 = Quantile(values, 0.5);
         double p90 = Quantile(values, 0.9);
-        return keys
-            ? $"P50 {FormatCount((long)p50)}  ·  P90 {FormatCount((long)p90)}"
-            : $"P50 {FormatDuration(p50)}  ·  P90 {FormatDuration(p90)}";
+        KpiBenchmark benchmark = new(p50, p90);
+        return benchmark.IsUsable ? benchmark : null;
     }
 
     private static double Quantile(List<double> sorted, double p)
@@ -335,7 +342,7 @@ internal static class OverviewWidgets
         {
             Content = view,
             ShowHeader = false,
-            ContentPadding = new Thickness(18, 8),
+            ContentPadding = new Thickness(16, 6),
             Elevated = false
         };
     }
@@ -350,7 +357,8 @@ internal static class OverviewWidgets
             HeaderHint = context.Scope.Caption,
             HeaderTrailing = view.HeaderTrailing,
             ContentPadding = new Thickness(18, 12),
-            Elevated = false
+            Elevated = true,
+            FocusTone = PageKit.T.Accent
         };
     }
 
@@ -405,19 +413,6 @@ internal static class OverviewWidgets
         };
     }
 
-    private static Color ColorFor(KpiKind kind) => kind switch
-    {
-        KpiKind.Keys => PageKit.T.Accent,
-        KpiKind.Clicks => PageKit.T.Green,
-        KpiKind.Wheel => PageKit.T.Orange,
-        KpiKind.Distance => PageKit.T.Purple,
-        KpiKind.Active => PageKit.T.Green,
-        KpiKind.Sessions => PageKit.T.Accent,
-        KpiKind.KeyRate => PageKit.T.Cyan,
-        KpiKind.Apm => PageKit.T.Red,
-        _ => PageKit.T.Accent
-    };
-
     private static string KpiLabel(OverviewWidgetModel model, KpiKind kind) => kind switch
     {
         KpiKind.Keys => $"{model.Scope.Label}击键",
@@ -457,10 +452,10 @@ internal static class OverviewWidgets
         private readonly OverviewWidgetModel _model;
         private readonly KpiKind _kind;
         private readonly TextBlock _label;
-        private readonly TextBlock _value;
+        private readonly HeroValue _value;
         private readonly TextBlock? _extra;
         private readonly KpiIcon _icon;
-        private readonly LiveRateSpark? _spark;
+        private readonly KpiEnergy? _energy;
 
         public KpiView(
             OverviewWidgetModel model,
@@ -471,53 +466,44 @@ internal static class OverviewWidgets
             _model = model;
             _kind = kind;
             (long keys, long clicks, long wheel, double meters, double active, int sessions) = model.ScopeValues();
-            Color color = ColorFor(kind);
 
-            _label = PageKit.Label(KpiLabel(model, kind), 12, PageKit.T.Muted);
-            _value = PageKit.Label(KpiValue(kind, keys, clicks, wheel, meters, active, sessions, model), 27,
-                PageKit.T.Text, FontWeight.SemiBold);
-            _value.VerticalAlignment = VerticalAlignment.Center;
-
-            Grid valueRow = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-            valueRow.Children.Add(_value);
-
-            if (kind == KpiKind.Apm)
+            _label = PageKit.Label(KpiLabel(model, kind), 10, PageKit.T.Muted);
+            _value = new HeroValue(KpiValue(kind, keys, clicks, wheel, meters, active, sessions, model), PageKit.T.Text);
+            _energy = CreateEnergy(model, kind, Magnitude(kind, keys, clicks, active, sessions, model.KeysPerMinute, model.Apm));
+            Grid content = new()
             {
-                double sparkWidth = columns >= 4
-                    ? Math.Clamp(columns * 26, 120, 160)
-                    : 90;
-                _spark = new LiveRateSpark
-                {
-                    Height = 30,
-                    Width = sparkWidth,
-                    Margin = new Thickness(10, 10, 0, 0),
-                    HorizontalAlignment = HorizontalAlignment.Right
-                };
-                Grid.SetColumn(_spark, 1);
-                valueRow.Children.Add(_spark);
-            }
-
-            StackPanel text = new()
+                RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 8
+            };
+            content.Children.Add(_label);
+            Grid.SetRow(_value, 1);
+            content.Children.Add(_value);
+            // 语义图标统一使用主色，颜色不再承担指标分类职责。
+            _icon = new KpiIcon(kind, PageKit.T.Accent)
             {
-                Spacing = 2,
+                Width = 28,
+                Height = 28,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            text.Children.Add(_label);
-            text.Children.Add(valueRow);
-
-            string? extra = KpiExtra(model, kind);
-            if (!string.IsNullOrEmpty(extra))
+            Grid.SetColumn(_icon, 1);
+            Grid.SetRowSpan(_icon, 2);
+            content.Children.Add(_icon);
+            if (_energy is not null)
             {
-                _extra = PageKit.Label(extra, 9.5, PageKit.Alpha(PageKit.T.Muted, 0.92),
-                    null, 210, TextTrimming.CharacterEllipsis);
-                text.Children.Add(_extra);
+                Grid.SetRow(_energy, 2);
+                Grid.SetColumnSpan(_energy, 2);
+                content.Children.Add(_energy);
+            }
+            else if (model.IsAppFiltered)
+            {
+                _extra = PageKit.Label("所选应用区间总量", 9, PageKit.Alpha(PageKit.T.Muted, 0.8),
+                    trimming: TextTrimming.CharacterEllipsis);
+                Grid.SetRow(_extra, 2);
+                Grid.SetColumnSpan(_extra, 2);
+                content.Children.Add(_extra);
             }
 
-            Grid content = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            content.Children.Add(text);
-            _icon = new KpiIcon(color) { Width = 32, Height = 32, Margin = new Thickness(8, 2, 0, 0) };
-            Grid.SetColumn(_icon, 1);
-            content.Children.Add(_icon);
             Content = content;
 
             SizeChanged += (_, _) => ApplyDensity(Bounds.Height);
@@ -526,38 +512,68 @@ internal static class OverviewWidgets
 
         public void UpdateLive(in WidgetLiveSnapshot snapshot)
         {
-            _value.Text = KpiValue(_kind, snapshot.Keys, snapshot.Clicks, snapshot.Wheel,
-                snapshot.Meters, snapshot.ActiveSeconds, snapshot.Sessions, _model);
-            _spark?.Push(snapshot.Apm);
+            _value.Value = _kind switch
+            {
+                KpiKind.KeyRate => snapshot.KeysPerMinute.ToString("N0", CultureInfo.InvariantCulture),
+                KpiKind.Apm => snapshot.Apm.ToString("N0", CultureInfo.InvariantCulture),
+                _ => KpiValue(_kind, snapshot.Keys, snapshot.Clicks, snapshot.Wheel,
+                    snapshot.Meters, snapshot.ActiveSeconds, snapshot.Sessions, _model)
+            };
+            _energy?.SetValue(Magnitude(_kind, snapshot.Keys, snapshot.Clicks, snapshot.ActiveSeconds,
+                snapshot.Sessions, snapshot.KeysPerMinute, snapshot.Apm), EnergyMaximum(_model, _kind));
         }
 
         private void ApplyDensity(double height)
         {
             bool compact = height > 0 && height < 62;
             bool tall = height >= 88;
-            _value.FontSize = compact ? 22 : tall ? 31 : 27;
-            _label.FontSize = compact ? 10.5 : tall ? 13 : 12;
+            _value.SetSize(compact ? 30 : tall ? 44 : 36);
+            _label.FontSize = compact ? 9.5 : tall ? 11 : 10;
             if (_extra is not null)
             {
-                _extra.FontSize = compact ? 9 : 9.5;
-                _extra.IsVisible = !compact;
+                _extra.IsVisible = tall;
             }
 
-            _icon.Width = compact ? 26 : tall ? 36 : 32;
+            _icon.Width = compact ? 24 : tall ? 32 : 28;
             _icon.Height = _icon.Width;
-            if (_spark is not null)
+            if (_energy is not null)
             {
-                _spark.Height = compact ? 24 : tall ? 34 : 30;
+                _energy.Height = _model.Benchmark(_kind) is null ? 7 : compact ? 10 : 18;
             }
         }
+    }
 
-        private static string? KpiExtra(OverviewWidgetModel model, KpiKind kind) => kind switch
+    private static double Magnitude(KpiKind kind, long keys, long clicks, double active, int sessions, long keyRate, long apm) =>
+        kind switch
         {
-            KpiKind.Keys => model.IsAppFiltered ? "所选应用区间总量" : model.KeysBaselineText,
-            KpiKind.Active => model.IsAppFiltered ? "所选应用有效时长" : model.ActiveBaselineText,
-            KpiKind.Apm => model.IsAppFiltered ? "区间平均 · 单应用" : "最近 5 分钟 · 60秒滚动值",
-            _ => null
+            KpiKind.Keys => keys,
+            KpiKind.Clicks => clicks,
+            KpiKind.Active => active,
+            KpiKind.Sessions => sessions,
+            KpiKind.KeyRate => keyRate,
+            KpiKind.Apm => apm,
+            _ => 0
         };
+
+    private static double EnergyMaximum(OverviewWidgetModel model, KpiKind kind) => kind == KpiKind.Sessions
+        ? Math.Max(1, model.Data.History.Values.Select(static day => day.Sessions.Count).DefaultIfEmpty(0).Max())
+        : Math.Max(1, model.RangeTotals.PeakApm);
+
+    private static KpiEnergy? CreateEnergy(OverviewWidgetModel model, KpiKind kind, double value)
+    {
+        if (model.Benchmark(kind) is { } benchmark)
+        {
+            string Format(double number) => kind == KpiKind.Active
+                ? OverviewWidgetModel.FormatDuration(number)
+                : OverviewWidgetModel.FormatCount((long)number);
+            return new KpiEnergy(value, benchmark.Maximum, PageKit.T.Accent,
+                $"今日 / 过去 30 天日值基准 · P50 {Format(benchmark.P50)} · P90 {Format(benchmark.P90)}", benchmark);
+        }
+
+        return kind is KpiKind.Apm or KpiKind.KeyRate or KpiKind.Sessions
+            ? new KpiEnergy(value, EnergyMaximum(model, kind), PageKit.T.Accent,
+                kind == KpiKind.Sessions ? "连续使用段 / 历史单日最多段数" : $"60 秒滚动速率 / 区间峰值 {model.RangeTotals.PeakApm} APM")
+            : null;
     }
 
     private sealed class MinimalKpiView : UserControl, ILiveWidget
@@ -565,29 +581,18 @@ internal static class OverviewWidgets
         private readonly OverviewWidgetModel _model;
         private readonly KpiKind _kind;
         private readonly TextBlock _label;
-        private readonly TextBlock _value;
-        private readonly Border _bar;
+        private readonly HeroValue _value;
+        private readonly KpiEnergy? _energy;
         private readonly StackPanel _body;
 
         public MinimalKpiView(OverviewWidgetModel model, KpiKind kind, WidgetLiveBus? live)
         {
             _model = model;
             _kind = kind;
-            Color color = ColorFor(kind);
             (long keys, long clicks, long wheel, double meters, double active, int sessions) = model.ScopeValues();
             _label = PageKit.Label(KpiLabel(model, kind), 10.5, PageKit.T.Muted);
-            _value = PageKit.Label(KpiValue(kind, keys, clicks, wheel, meters, active, sessions, model),
-                38, PageKit.T.Text, FontWeight.Bold);
-            _value.HorizontalAlignment = HorizontalAlignment.Center;
-            _value.TextAlignment = TextAlignment.Center;
-            _bar = new Border
-            {
-                Width = 34,
-                Height = 3,
-                CornerRadius = new CornerRadius(2),
-                Background = PageKit.Brush(PageKit.Alpha(color, 0.55)),
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
+            _value = new HeroValue(KpiValue(kind, keys, clicks, wheel, meters, active, sessions, model), PageKit.T.Text);
+            _energy = CreateEnergy(model, kind, Magnitude(kind, keys, clicks, active, sessions, model.KeysPerMinute, model.Apm));
 
             _body = new StackPanel
             {
@@ -597,10 +602,14 @@ internal static class OverviewWidgets
                 Children =
                 {
                     _label,
-                    _value,
-                    _bar
+                    _value
                 }
             };
+            if (_energy is not null)
+            {
+                _energy.MinWidth = 90;
+                _body.Children.Add(_energy);
+            }
             Content = _body;
             ApplyDensity();
             SizeChanged += (_, _) => ApplyDensity();
@@ -609,8 +618,15 @@ internal static class OverviewWidgets
 
         public void UpdateLive(in WidgetLiveSnapshot snapshot)
         {
-            _value.Text = KpiValue(_kind, snapshot.Keys, snapshot.Clicks, snapshot.Wheel,
-                snapshot.Meters, snapshot.ActiveSeconds, snapshot.Sessions, _model);
+            _value.Value = _kind switch
+            {
+                KpiKind.KeyRate => snapshot.KeysPerMinute.ToString("N0", CultureInfo.InvariantCulture),
+                KpiKind.Apm => snapshot.Apm.ToString("N0", CultureInfo.InvariantCulture),
+                _ => KpiValue(_kind, snapshot.Keys, snapshot.Clicks, snapshot.Wheel,
+                    snapshot.Meters, snapshot.ActiveSeconds, snapshot.Sessions, _model)
+            };
+            _energy?.SetValue(Magnitude(_kind, snapshot.Keys, snapshot.Clicks, snapshot.ActiveSeconds,
+                snapshot.Sessions, snapshot.KeysPerMinute, snapshot.Apm), EnergyMaximum(_model, _kind));
         }
 
         private void ApplyDensity()
@@ -618,10 +634,14 @@ internal static class OverviewWidgets
             double height = Bounds.Height;
             bool tiny = height > 0 && height < 50;
             bool compact = height >= 50 && height < 72;
-            _value.FontSize = tiny ? 18 : compact ? 26 : 38;
+            _value.SetSize(tiny ? 22 : compact ? 30 : 48);
             _label.FontSize = tiny ? 8.5 : compact ? 9.5 : 10.5;
             _body.Spacing = tiny ? 0 : 2;
-            _bar.IsVisible = height <= 0 || height >= 64;
+            if (_energy is not null)
+            {
+                _energy.Height = height < 100 ? 8 : _model.Benchmark(_kind) is null ? 8 : 18;
+                _energy.IsVisible = height <= 0 || height >= 64;
+            }
         }
     }
 
@@ -688,12 +708,14 @@ internal static class OverviewWidgets
 
         private void UpdateModeButtons()
         {
+            using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
             ApplyModeButton(_mouseButton, !_keyboardMode);
             ApplyModeButton(_keyboardButton, _keyboardMode);
         }
 
         private void BuildContent()
         {
+            using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
             _content.Children.Clear();
             _content.ColumnDefinitions.Clear();
             _content.RowDefinitions.Clear();
@@ -874,18 +896,8 @@ internal static class OverviewWidgets
             button.BorderBrush = PageKit.Brush(PageKit.Alpha(PageKit.T.Line, 0.7));
         }
 
-        private static Color SliceColor(int index) => index switch
-        {
-            0 => PageKit.T.Accent,
-            1 => PageKit.T.Green,
-            2 => PageKit.T.Orange,
-            3 => PageKit.T.Purple,
-            4 => PageKit.T.Cyan,
-            5 => PageKit.T.Red,
-            6 => PageKit.T.Purple,
-            7 => PageKit.T.Green,
-            _ => PageKit.T.Muted
-        };
+        private static Color SliceColor(int index) =>
+            PageKit.Alpha(PageKit.T.Accent, Math.Clamp(0.92 - index * 0.09, 0.32, 0.92));
     }
 
     private sealed class TopKeysView : UserControl
@@ -967,90 +979,105 @@ internal static class OverviewWidgets
             Content = body;
         }
 
-        private static Color RankColor(int index) => index switch
-        {
-            0 => PageKit.T.Purple,
-            1 => PageKit.T.Cyan,
-            2 => PageKit.T.Orange,
-            3 => PageKit.T.Green,
-            _ => PageKit.T.Accent
-        };
+        private static Color RankColor(int index) =>
+            PageKit.Alpha(PageKit.T.Accent, Math.Clamp(0.92 - index * 0.08, 0.34, 0.92));
     }
 
     private sealed class KpiIcon : Control
     {
+        private readonly KpiKind _kind;
         private readonly Color _color;
 
-        public KpiIcon(Color color) => _color = color;
+        public KpiIcon(KpiKind kind, Color color)
+        {
+            _kind = kind;
+            _color = color;
+        }
 
         public override void Render(DrawingContext context)
         {
+            using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
             base.Render(context);
             Rect bounds = new(0, 0, Bounds.Width, Bounds.Height);
-            context.FillRectangle(PageKit.Brush(PageKit.Alpha(_color, 0.18)), bounds, 8);
-            double barWidth = 3.5;
-            double gap = 3;
-            double startX = bounds.Center.X - (barWidth * 2 + gap * 3) / 2 + gap / 2;
-            double bottom = bounds.Bottom - 8;
-            double[] heights = [6, 11, 15, 9];
-            for (int i = 0; i < heights.Length; i++)
+            IBrush soft = PageKit.Brush(PageKit.Alpha(_color, 0.16));
+            IBrush ink = PageKit.Brush(PageKit.Alpha(_color, 0.88));
+            IPen pen = new Pen(PageKit.Brush(PageKit.Alpha(_color, 0.84)), 1.7);
+            context.FillRectangle(soft, bounds, 8);
+
+            double cx = bounds.Center.X;
+            double cy = bounds.Center.Y;
+            switch (_kind)
             {
-                context.FillRectangle(
-                    PageKit.Brush(PageKit.Alpha(_color, 0.85)),
-                    new Rect(startX + i * (barWidth + gap), bottom - heights[i], barWidth, heights[i]),
-                    1.5f);
+                case KpiKind.Keys:
+                    context.FillRectangle(PageKit.Brush(PageKit.Alpha(_color, 0.78)),
+                        new Rect(cx - 10, cy - 2, 20, 10), 2.5f);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        context.FillRectangle(soft, new Rect(cx - 8 + i * 5.5, cy + 1, 4, 3), 1);
+                    }
+
+                    break;
+                case KpiKind.Clicks:
+                    context.DrawRectangle(null, pen, new Rect(cx - 7, cy - 10, 14, 20), 7);
+                    context.DrawLine(pen, new Point(cx, cy - 9), new Point(cx, cy - 2));
+                    break;
+                case KpiKind.Wheel:
+                    context.DrawRectangle(null, pen, new Rect(cx - 7, cy - 10, 14, 20), 7);
+                    context.FillRectangle(ink, new Rect(cx - 1.5, cy - 5, 3, 6), 1.5f);
+                    break;
+                case KpiKind.Distance:
+                    context.DrawLine(pen, new Point(cx - 10, cy + 8), new Point(cx + 10, cy - 8));
+                    context.DrawEllipse(ink, null, new Point(cx - 10, cy + 8), 2, 2);
+                    context.DrawEllipse(ink, null, new Point(cx + 10, cy - 8), 2, 2);
+                    break;
+                case KpiKind.Active:
+                    context.DrawEllipse(null, pen, new Point(cx, cy), 9, 9);
+                    context.DrawLine(pen, new Point(cx, cy), new Point(cx, cy - 6));
+                    context.DrawLine(pen, new Point(cx, cy), new Point(cx + 5, cy + 2));
+                    break;
+                case KpiKind.Sessions:
+                    for (int i = 0; i < 3; i++)
+                    {
+                        double height = 7 + i * 4;
+                        context.FillRectangle(ink,
+                            new Rect(cx - 9 + i * 7, cy + 8 - height, 4, height), 2);
+                    }
+
+                    break;
+                case KpiKind.KeyRate:
+                    context.FillRectangle(PageKit.Brush(PageKit.Alpha(_color, 0.6)),
+                        new Rect(cx - 10, cy + 3, 20, 7), 2);
+                    StreamGeometry pulse = new();
+                    using (StreamGeometryContext path = pulse.Open())
+                    {
+                        path.BeginFigure(new Point(cx - 10, cy - 1), false);
+                        path.LineTo(new Point(cx - 5, cy - 1));
+                        path.LineTo(new Point(cx - 1, cy - 8));
+                        path.LineTo(new Point(cx + 3, cy + 2));
+                        path.LineTo(new Point(cx + 10, cy - 5));
+                    }
+
+                    context.DrawGeometry(null, pen, pulse);
+                    break;
+                case KpiKind.Apm:
+                    StreamGeometry gauge = new();
+                    using (StreamGeometryContext path = gauge.Open())
+                    {
+                        path.BeginFigure(new Point(cx - 10, cy + 6), false);
+                        for (int i = 1; i <= 12; i++)
+                        {
+                            double angle = Math.PI + Math.PI * i / 12;
+                            path.LineTo(new Point(
+                                cx + Math.Cos(angle) * 10,
+                                cy + Math.Sin(angle) * 10));
+                        }
+                    }
+
+                    context.DrawGeometry(null, pen, gauge);
+                    context.DrawLine(pen, new Point(cx, cy + 6), new Point(cx + 6, cy - 2));
+                    break;
             }
         }
     }
 
-    private sealed class LiveRateSpark : Control
-    {
-        private readonly Queue<double> _values = new();
-
-        public void Push(double value)
-        {
-            _values.Enqueue(Math.Max(0, value));
-            while (_values.Count > 60)
-            {
-                _values.Dequeue();
-            }
-
-            InvalidateVisual();
-        }
-
-        public override void Render(DrawingContext context)
-        {
-            base.Render(context);
-            if (_values.Count < 2)
-            {
-                return;
-            }
-
-            double[] values = _values.ToArray();
-            double max = Math.Max(1, values.Max());
-            Rect plot = new(1, 2, Math.Max(1, Bounds.Width - 2), Math.Max(1, Bounds.Height - 4));
-            StreamGeometry line = new();
-            using (StreamGeometryContext path = line.Open())
-            {
-                for (int i = 0; i < values.Length; i++)
-                {
-                    Point point = new(
-                        plot.Left + plot.Width * i / (values.Length - 1),
-                        plot.Bottom - plot.Height * values[i] / max);
-                    if (i == 0)
-                    {
-                        path.BeginFigure(point, false);
-                    }
-                    else
-                    {
-                        path.LineTo(point);
-                    }
-                }
-
-                path.EndFigure(false);
-            }
-
-            context.DrawGeometry(null, new Pen(PageKit.Brush(PageKit.T.Cyan), 1.6), line);
-        }
-    }
 }

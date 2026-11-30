@@ -12,7 +12,7 @@ namespace Kms.App.Pages;
 /// 趋势对比：全局今日 → 24 小时逐时曲线；本周/本月 → 对应天数日级曲线。
 /// 4.1.0 起由 BentoGridPanel + LayoutConfigService 声明式驱动，指标切换保留在图表模块内。
 /// </summary>
-public sealed class TrendPage : UserControl
+public sealed class TrendPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.TrendsPageId;
 
@@ -21,13 +21,21 @@ public sealed class TrendPage : UserControl
     private readonly string _subtitle;
     private readonly TimeScopeRange _scope;
     private readonly AppPageContext _appContext;
-    private readonly TrendsWidgetModel _model;
+    private TrendsWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
     private readonly Grid _root;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    internal TrendsWidgetModel Model => _model;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public TrendPage(
         StatsData data,
@@ -99,4 +107,22 @@ public sealed class TrendPage : UserControl
         _root.RowSpacing = compact ? 5 : tall ? 14 : 10;
         _editor.Spacing = compact ? 6 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        int metric = _model.Metric;
+        _model = new TrendsWidgetModel(_data, _scope, _appContext) { Metric = metric };
+        _models.Clear();
+        _editor.RefreshLive();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

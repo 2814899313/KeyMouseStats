@@ -28,6 +28,7 @@ internal sealed class HourlyWidgetModel : WidgetPageModel
             ? range.Totals
             : AppScopeData.BuildProfileTotals(AppContext.Profile, range.Totals);
         ActiveDays = Math.Max(1, range.ActiveDays);
+        WeekdayHours = WeekdayHourProjection.Build(Data, scope, AppContext);
     }
 
     public AppPageContext AppContext { get; }
@@ -40,6 +41,10 @@ internal sealed class HourlyWidgetModel : WidgetPageModel
 
     public int ActiveDays { get; }
 
+    public WeekdayHourProjection WeekdayHours { get; }
+
+    public WeekdayHourCell[,] WeekdayHourMatrix => WeekdayHours.Matrix;
+
     public int Metric { get; set; }
 
     public int SelectedHour { get; set; } = -1;
@@ -51,7 +56,13 @@ internal sealed class HourlyWidgetModel : WidgetPageModel
         bool today = Scope.IsToday && Scope.End == DateTime.Today;
         for (int hour = 0; hour < 24; hour++)
         {
-            if (today && hour > nowHour)
+            bool hasRecordedValue = metric switch
+            {
+                1 => Totals.HourClicks[hour] > 0,
+                2 => Totals.ActiveHours[hour] > 0,
+                _ => Totals.HourKeys[hour] > 0
+            };
+            if (today && hour > nowHour && !hasRecordedValue)
             {
                 values[hour] = double.NaN;
                 continue;
@@ -94,7 +105,7 @@ internal sealed class HourlyWidgetModel : WidgetPageModel
 
 internal static class HourlyWidgets
 {
-    private static HourlyWidgetModel Resolve(WidgetContext context) =>
+    internal static HourlyWidgetModel Resolve(WidgetContext context) =>
         context.ResolveModel("hourly", () => new HourlyWidgetModel(
             context.Data,
             context.Scope,
@@ -115,7 +126,8 @@ internal static class HourlyWidgets
         HourlyWidgetModel model = Resolve(context);
         double[] values = model.Values(0);
         int active = values.Count(value => double.IsFinite(value) && value > 0);
-        return MicroKpi.Card("活跃小时", $"{active} / 24", "有击键记录的小时", PageKit.T.Cyan);
+        return MicroKpi.Card("活跃小时", $"{active} / 24", "有击键记录的小时", PageKit.T.Cyan,
+            new KpiEnergy(active, 24, PageKit.T.Cyan, "有击键记录的小时 / 24 小时"));
     }
 
     public static WidgetView CreateKpiNightRatio(WidgetContext context)
@@ -194,6 +206,11 @@ internal static class HourlyWidgets
 
     public static WidgetView CreateChart(WidgetContext context)
     {
+        if (context.VariantId == "matrix")
+        {
+            return new WeekdayHourMatrixRenderer().Render(context);
+        }
+
         HourlyWidgetModel model = Resolve(context);
         return new WidgetView
         {
@@ -204,7 +221,8 @@ internal static class HourlyWidgets
                 "polar" => $"24 小时极坐标雷达 · {model.Scope.Label}聚合",
                 _ => $"点击柱子查看该小时详情 · {model.Scope.Label}聚合"
             },
-            HeaderTrailing = PageKit.Badge(model.Scope.IsToday ? "TODAY" : model.Scope.Label, PageKit.T.Accent),
+            FocusTone = PageKit.T.Accent,
+            Elevated = true,
             ContentPadding = new Thickness(16)
         };
     }
@@ -216,7 +234,6 @@ internal static class HourlyWidgets
         {
             Content = new HourlyDetailView(model),
             HeaderHint = "点击左侧任意小时",
-            HeaderTrailing = PageKit.Badge("DETAIL", PageKit.T.Cyan),
             ContentPadding = new Thickness(16)
         };
     }
@@ -228,7 +245,6 @@ internal static class HourlyWidgets
         {
             Content = new HourlyTopView(model),
             HeaderHint = "当前指标下最活跃的小时 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("RANK", PageKit.T.Green),
             ContentPadding = new Thickness(16)
         };
     }
@@ -240,7 +256,6 @@ internal static class HourlyWidgets
         {
             Content = new HourlyRhythmView(model),
             HeaderHint = $"每格代表 1 小时 · 按{model.Scope.Label}平均活跃分钟着色",
-            HeaderTrailing = PageKit.Badge("RHYTHM", PageKit.T.Purple),
             ContentPadding = new Thickness(16)
         };
     }
@@ -272,6 +287,7 @@ internal sealed class HourlyChartView : UserControl
 
     private void Refresh()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         double[] values = _model.Values(_model.Metric);
         double max = values.Where(double.IsFinite).DefaultIfEmpty(0).Max();
         HourlyAxis.Compute(_model.Metric, max, out double top, out double step);
@@ -343,6 +359,7 @@ internal sealed class HourlyAreaChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         Rect plot = new(46, 8, Math.Max(1, Bounds.Width - 58), Math.Max(1, Bounds.Height - 30));
@@ -421,7 +438,7 @@ internal sealed class HourlyAreaChart : Control
             path.EndFigure(true);
         }
 
-        context.DrawGeometry(PageKit.Gradient(PageKit.Alpha(tone, 0.32), PageKit.Alpha(tone, 0.01), 90), null, area);
+        context.DrawGeometry(ChartInk.Area(tone), null, area);
 
         StreamGeometry line = new();
         using (StreamGeometryContext path = line.Open())
@@ -442,7 +459,12 @@ internal sealed class HourlyAreaChart : Control
             path.EndFigure(false);
         }
 
-        context.DrawGeometry(null, new Pen(PageKit.Brush(tone), 2), line);
+        context.DrawGeometry(null, new Pen(PageKit.Brush(tone), 2.8), line);
+        Point peak = run.MinBy(static point => point.Y);
+        if (peak.Y < plot.Bottom)
+        {
+            ChartInk.Peak(context, peak, tone, PageKit.T.Card);
+        }
     }
 
     private static string FormatAxis(double value) =>
@@ -466,6 +488,7 @@ internal sealed class HourlyPolarChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         Point center = new(Bounds.Width / 2, Bounds.Height / 2);
@@ -501,7 +524,7 @@ internal sealed class HourlyPolarChart : Control
             bool current = _today && hour == DateTime.Now.Hour
                            && _values[hour] > 0;
             Color color = current ? theme.Orange : PageKit.Alpha(tone, 0.35 + 0.55 * fraction);
-            context.DrawLine(new Pen(PageKit.Brush(color), spoke)
+            context.DrawLine(new Pen(theme.ChartFinish == ChartFinish.Inherit ? PageKit.Brush(color) : ChartInk.DataBrush(color), spoke)
             {
                 LineCap = PenLineCap.Round
             }, start, end);
@@ -547,6 +570,7 @@ internal sealed class HourlyDetailView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         double[] values = _model.Values(_model.Metric);
         if (_model.SelectedHour < 0)
@@ -607,6 +631,7 @@ internal sealed class HourlyTopView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         double[] values = _model.Values(_model.Metric);
         long total = 0;
         for (int hour = 0; hour < 24; hour++)
@@ -658,6 +683,7 @@ internal sealed class HourlyRhythmView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         double[] values = _model.Totals.ActiveHours
             .Select(seconds => seconds / 60.0 / _model.ActiveDays)
@@ -734,6 +760,7 @@ internal sealed class HoursChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         Rect plot = new(8, 8, Math.Max(1, Bounds.Width - 16), Math.Max(1, Bounds.Height - 30));
@@ -758,7 +785,7 @@ internal sealed class HoursChart : Control
         BarChartGeometry geometry = BarChart.Measure(
             plot,
             bars,
-            new BarChartOptions(Padding: 0, GapRatio: 0.24, IncludeZero: true, YMin: 0, YMax: _top, YTickCount: 4));
+            new BarChartOptions(Padding: 0, GapRatio: 0.16, IncludeZero: true, YMin: 0, YMax: _top, YTickCount: 4));
         _geometry = geometry;
         BarChart.Draw(context, geometry, theme, showBaseline: true, cornerRadius: 3);
         if (_selected >= 0 && _selected < geometry.Bars.Count)

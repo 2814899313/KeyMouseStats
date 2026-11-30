@@ -162,6 +162,138 @@ namespace KeyMouseStats
         }
     }
 
+    /// <summary>
+    /// 统计数据版本号。只由「可见数据发生变化」的路径递增:
+    /// 键鼠输入、点击/滚轮、窗口切换、跨日滚动等。
+    /// 面板用长轮询比较版本号决定是否整窗重绘;静置无输入时版本不变,
+    /// 因此静态页面不会产生任何重绘。
+    /// </summary>
+    internal static class StatsRevision
+    {
+        private static long _value;
+        internal static long Value { get { return Interlocked.Read(ref _value); } }
+        internal static void Bump() { Interlocked.Increment(ref _value); }
+        internal static void ResetForTest() { Interlocked.Exchange(ref _value, 0); }
+    }
+
+    /// <summary>
+    /// 低级钩子回调耗时直方图(10 µs/桶,0–5.11 ms,超出落最后一桶)。
+    /// 只做 Interlocked 累加,不分配、不加锁;P99 由诊断/基准按需读取。
+    /// 目标:回调 P99 &lt; 0.5 ms。
+    /// </summary>
+    internal static class HookLatencyMonitor
+    {
+        internal const int BucketMicroseconds = 10;
+        internal const int BucketCount = 512;
+        internal const double TargetP99Milliseconds = 0.5;
+
+        private static readonly int[] Buckets = new int[BucketCount];
+        private static long _count;
+        private static long _maxTicks;
+        private static long _totalTicks;
+        private static readonly object ReadGate = new object();
+
+        internal static long Count { get { return Interlocked.Read(ref _count); } }
+
+        internal static void Record(long startTimestamp)
+        {
+            long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - startTimestamp;
+            RecordTicks(elapsed);
+        }
+
+        internal static void RecordTicks(long elapsedTicks)
+        {
+            if (elapsedTicks < 0) elapsedTicks = 0;
+            double microseconds = elapsedTicks * 1000000.0 / System.Diagnostics.Stopwatch.Frequency;
+            AddSample(microseconds);
+            Interlocked.Add(ref _totalTicks, elapsedTicks);
+            long current;
+            for (; ; )
+            {
+                current = Interlocked.Read(ref _maxTicks);
+                if (elapsedTicks <= current) break;
+                if (Interlocked.CompareExchange(ref _maxTicks, elapsedTicks, current) == current) break;
+            }
+        }
+
+        internal static void RecordMicroseconds(double microseconds)
+        {
+            if (microseconds < 0 || double.IsNaN(microseconds) || double.IsInfinity(microseconds)) microseconds = 0;
+            AddSample(microseconds);
+            long ticks = (long)Math.Round(microseconds * System.Diagnostics.Stopwatch.Frequency / 1000000.0);
+            Interlocked.Add(ref _totalTicks, ticks);
+            long current;
+            for (; ; )
+            {
+                current = Interlocked.Read(ref _maxTicks);
+                if (ticks <= current) break;
+                if (Interlocked.CompareExchange(ref _maxTicks, ticks, current) == current) break;
+            }
+        }
+
+        private static void AddSample(double microseconds)
+        {
+            int bucket = (int)(microseconds / BucketMicroseconds);
+            if (bucket < 0) bucket = 0;
+            if (bucket >= BucketCount) bucket = BucketCount - 1;
+            Interlocked.Increment(ref Buckets[bucket]);
+            Interlocked.Increment(ref _count);
+        }
+
+        /// <summary>返回该百分位的保守上界(桶上沿),单位微秒。</summary>
+        internal static double PercentileMicroseconds(int percentile)
+        {
+            if (percentile <= 0) percentile = 1;
+            if (percentile > 100) percentile = 100;
+            lock (ReadGate)
+            {
+                long count = Interlocked.Read(ref _count);
+                if (count <= 0) return 0;
+                long target = (count * percentile + 99) / 100;
+                long seen = 0;
+                for (int i = 0; i < BucketCount; i++)
+                {
+                    seen += System.Threading.Volatile.Read(ref Buckets[i]);
+                    if (seen >= target) return (i + 1) * (double)BucketMicroseconds;
+                }
+                return BucketCount * (double)BucketMicroseconds;
+            }
+        }
+
+        internal static double MaxMicroseconds
+        {
+            get { return Interlocked.Read(ref _maxTicks) * 1000000.0 / System.Diagnostics.Stopwatch.Frequency; }
+        }
+
+        internal static double AverageMicroseconds
+        {
+            get
+            {
+                long count = Interlocked.Read(ref _count);
+                return count <= 0 ? 0 : Interlocked.Read(ref _totalTicks) * 1000000.0 / System.Diagnostics.Stopwatch.Frequency / count;
+            }
+        }
+
+        internal static string Describe()
+        {
+            return "回调 " + Count + " 次 · P50 " + PercentileMicroseconds(50).ToString("0.0", CultureInfo.InvariantCulture)
+                + " µs · P99 " + PercentileMicroseconds(99).ToString("0.0", CultureInfo.InvariantCulture)
+                + " µs · 最大 " + MaxMicroseconds.ToString("0.0", CultureInfo.InvariantCulture)
+                + " µs · 均值 " + AverageMicroseconds.ToString("0.0", CultureInfo.InvariantCulture) + " µs";
+        }
+
+        internal static void Reset()
+        {
+            lock (ReadGate)
+            {
+                for (int i = 0; i < Buckets.Length; i++) System.Threading.Volatile.Write(ref Buckets[i], 0);
+                Interlocked.Exchange(ref _count, 0);
+                Interlocked.Exchange(ref _maxTicks, 0);
+                Interlocked.Exchange(ref _totalTicks, 0);
+            }
+        }
+    }
+
     /// <summary>全量累计(仅总数,不含细分)。</summary>
     internal sealed class Counters
     {
@@ -1960,6 +2092,8 @@ namespace KeyMouseStats
         public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr GetModuleHandle(string lpModuleName);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
         // 1.8.0:全局快捷键(默认关闭)。Ctrl+Alt+K 打开详细面板。
         [DllImport("user32.dll", SetLastError = true)]
@@ -2034,6 +2168,325 @@ namespace KeyMouseStats
             public uint flags;
             public uint time;
             public UIntPtr dwExtraInfo;
+        }
+    }
+
+    /// <summary>
+    /// 低级钩子的唯一安装/卸载线程。它只发布值包,不访问窗体/Store,不等待 UI。
+    /// 测试可禁用系统钩子,仍运行同一个 STA 消息泵和队列生命周期。
+    /// </summary>
+    internal sealed class LowLevelHookThread : IDisposable
+    {
+        internal const int InputReadyMessage = 0x8000 + 0x4B1;
+        private const int CommandMessage = 0x8000 + 0x4B2;
+        private readonly HookPacketQueue _packets = new HookPacketQueue();
+        private readonly Queue<Action> _commands = new Queue<Action>();
+        private readonly object _commandGate = new object();
+        private readonly ManualResetEvent _ready = new ManualResetEvent(false);
+        private readonly bool _installNativeHooks;
+        private readonly Native.HookProc _keyboardProc, _mouseProc;
+        private Thread _thread;
+        private IntPtr _commandWindow, _notifyWindow, _keyboardHook, _mouseHook;
+        private int _notified, _stopping, _started, _threadId;
+        private long _sequence, _lastKeyboardTick, _lastMouseTick;
+        private Exception _failure;
+        private bool _accepting;
+        private HookInputPacket _pendingMove;
+        private bool _hasPendingMove;
+        private long _moveWindowStarted;
+
+        internal LowLevelHookThread() : this(true) { }
+        internal LowLevelHookThread(bool installNativeHooks)
+        {
+            _installNativeHooks = installNativeHooks;
+            _keyboardProc = KeyboardCallback; _mouseProc = MouseCallback;
+        }
+        internal HookPacketQueue Packets { get { return _packets; } }
+        internal int ManagedThreadId { get { return Volatile.Read(ref _threadId); } }
+        internal bool KeyboardAlive { get { return Interlocked.CompareExchange(ref _keyboardHook, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero; } }
+        internal bool MouseAlive { get { return Interlocked.CompareExchange(ref _mouseHook, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero; } }
+        internal long LastKeyboardTick { get { return Interlocked.Read(ref _lastKeyboardTick); } }
+        internal long LastMouseTick { get { return Interlocked.Read(ref _lastMouseTick); } }
+        internal Exception Failure { get { return _failure; } }
+
+        internal bool Start()
+        {
+            if (Interlocked.CompareExchange(ref _started, 1, 0) == 0)
+            {
+                _thread = new Thread(Run);
+                _thread.IsBackground = true; _thread.Name = "kms-input-hooks";
+                _thread.SetApartmentState(ApartmentState.STA);
+                _thread.Start();
+            }
+            return _ready.WaitOne(3000) && _failure == null;
+        }
+
+        private void Run()
+        {
+            MessageWindow window = null;
+            System.Windows.Forms.Timer timer = null;
+            try
+            {
+                Volatile.Write(ref _threadId, Thread.CurrentThread.ManagedThreadId);
+                window = new MessageWindow(this);
+                Interlocked.Exchange(ref _commandWindow, window.Handle);
+                _accepting = true;
+                RepairOnThread(true, true);
+                timer = new System.Windows.Forms.Timer(); timer.Interval = 10;
+                timer.Tick += delegate
+                {
+                    FlushPendingMove();
+                    ExecuteCommands();
+                    NotifyUi();
+                };
+                timer.Start();
+                _ready.Set();
+                Application.Run();
+            }
+            catch (Exception error) { _failure = error; }
+            finally
+            {
+                FlushPendingMove();
+                _accepting = false;
+                Unhook(true, true);
+                if (timer != null) timer.Dispose();
+                Interlocked.Exchange(ref _commandWindow, IntPtr.Zero);
+                if (window != null) window.Destroy();
+                _ready.Set();
+            }
+        }
+
+        internal void SetNotificationWindow(IntPtr window)
+        {
+            Interlocked.Exchange(ref _notifyWindow, window);
+            Interlocked.Exchange(ref _notified, 0);
+            if (window != IntPtr.Zero) NotifyUi();
+        }
+
+        private void NotifyUi()
+        {
+            IntPtr target = Interlocked.CompareExchange(ref _notifyWindow, IntPtr.Zero, IntPtr.Zero);
+            if (target == IntPtr.Zero || _packets.PendingCount == 0) return;
+            if (Interlocked.Exchange(ref _notified, 1) != 0) return;
+            if (!Native.PostMessage(target, InputReadyMessage, IntPtr.Zero, IntPtr.Zero))
+                Interlocked.Exchange(ref _notified, 0); // 句柄重建/队列满:下一次 timer 重试。
+        }
+
+        internal void AcknowledgeNotification() { Interlocked.Exchange(ref _notified, 0); }
+
+        private bool Post(Action command)
+        {
+            if (Volatile.Read(ref _stopping) != 0) return false;
+            lock (_commandGate)
+            {
+                if (_stopping != 0) return false;
+                _commands.Enqueue(command);
+            }
+            IntPtr window = Interlocked.CompareExchange(ref _commandWindow, IntPtr.Zero, IntPtr.Zero);
+            return window != IntPtr.Zero && Native.PostMessage(window, CommandMessage, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private void ExecuteCommands()
+        {
+            for (;;)
+            {
+                Action command;
+                lock (_commandGate)
+                {
+                    if (_commands.Count == 0) return;
+                    command = _commands.Dequeue();
+                }
+                command();
+            }
+        }
+
+        internal bool Repair(bool keyboard, bool mouse)
+        {
+            return Post(delegate { RepairOnThread(keyboard, mouse); });
+        }
+
+        private void RepairOnThread(bool keyboard, bool mouse)
+        {
+            Unhook(keyboard, mouse);
+            HookInputPacket reset = Capture(HookInputPacket.Reset, (keyboard ? 1 : 0) | (mouse ? 2 : 0));
+            if (keyboard && _installNativeHooks)
+            {
+                for (int key = 8; key < 255; key++)
+                {
+                    if (key == 16 || key == 17 || key == 18 || !Native.IsKeyDown(key)) continue;
+                    long bit = 1L << (key & 63);
+                    if (key < 64) reset.Seed0 |= bit; else if (key < 128) reset.Seed1 |= bit;
+                    else if (key < 192) reset.Seed2 |= bit; else reset.Seed3 |= bit;
+                }
+            }
+            Publish(reset);
+            IntPtr module = _installNativeHooks ? Native.GetModuleHandle(null) : IntPtr.Zero;
+            if (keyboard)
+            {
+                Interlocked.Exchange(ref _lastKeyboardTick, Environment.TickCount);
+                if (_installNativeHooks) Interlocked.Exchange(ref _keyboardHook, Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _keyboardProc, module, 0));
+            }
+            if (mouse)
+            {
+                Interlocked.Exchange(ref _lastMouseTick, Environment.TickCount);
+                if (_installNativeHooks) Interlocked.Exchange(ref _mouseHook, Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _mouseProc, module, 0));
+            }
+        }
+
+        private void Unhook(bool keyboard, bool mouse)
+        {
+            IntPtr hook;
+            if (keyboard) { hook = Interlocked.Exchange(ref _keyboardHook, IntPtr.Zero); if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); }
+            if (mouse) { hook = Interlocked.Exchange(ref _mouseHook, IntPtr.Zero); if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); }
+        }
+
+        private HookInputPacket Capture(int kind, int message)
+        {
+            HookInputPacket packet = new HookInputPacket();
+            packet.Kind = kind; packet.Message = message;
+            packet.Ticks = System.Diagnostics.Stopwatch.GetTimestamp();
+            packet.WallTime = DateTime.Now; packet.TickCount = Environment.TickCount;
+            Thread.MemoryBarrier(); packet.SampleActive = SampleData.Active;
+            packet.Window = _installNativeHooks ? Native.GetForegroundWindow() : IntPtr.Zero;
+            return packet;
+        }
+
+        private void Publish(HookInputPacket packet)
+        {
+            if (!_accepting) return;
+            packet.Sequence = packet.LastSequence = ++_sequence;
+            if (!packet.IsMove)
+            {
+                FlushPendingMove();
+                _packets.Enqueue(packet);
+                return;
+            }
+            if (_hasPendingMove && _pendingMove.WallTime.Date == packet.WallTime.Date
+                && _pendingMove.SampleActive == packet.SampleActive && _pendingMove.Window == packet.Window)
+            {
+                double dx = (double)packet.FirstX - _pendingMove.X;
+                double dy = (double)packet.FirstY - _pendingMove.Y;
+                _pendingMove.InteriorDistance += Math.Sqrt(dx * dx + dy * dy) + packet.InteriorDistance;
+                _pendingMove.X = packet.X; _pendingMove.Y = packet.Y;
+                _pendingMove.Ticks = packet.Ticks; _pendingMove.TickCount = packet.TickCount;
+                _pendingMove.WallTime = packet.WallTime; _pendingMove.NativeTime = packet.NativeTime;
+                _pendingMove.LastSequence = packet.Sequence;
+                _pendingMove.MoveSamples += packet.MoveSamples;
+                _packets.NoteCoalescedMove();
+            }
+            else
+            {
+                FlushPendingMove();
+                _pendingMove = packet; _hasPendingMove = true;
+                _moveWindowStarted = packet.Ticks;
+            }
+            long window = (long)(10.0 / 1000.0 * System.Diagnostics.Stopwatch.Frequency);
+            if (packet.Ticks - _moveWindowStarted >= window) FlushPendingMove();
+        }
+
+        private void FlushPendingMove()
+        {
+            if (!_hasPendingMove) return;
+            _packets.Enqueue(_pendingMove);
+            _pendingMove = default(HookInputPacket);
+            _hasPendingMove = false;
+            _moveWindowStarted = 0;
+        }
+
+        private IntPtr KeyboardCallback(int code, IntPtr wParam, IntPtr lParam)
+        {
+            if (code >= 0 && _accepting)
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    HookInputPacket packet = Capture(HookInputPacket.Keyboard, unchecked((int)wParam.ToInt64()));
+                    Native.KBDLLHOOKSTRUCT data = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                    packet.Vk = data.vkCode; packet.Scan = data.scanCode; packet.Flags = data.flags;
+                    packet.NativeTime = data.time; packet.ExtraInfo = data.dwExtraInfo;
+                    Interlocked.Exchange(ref _lastKeyboardTick, packet.TickCount);
+                    Publish(packet);
+                }
+                catch (Exception error) { _failure = error; }
+                finally { HookLatencyMonitor.Record(start); }
+            }
+            return Native.CallNextHookEx(_keyboardHook, code, wParam, lParam);
+        }
+
+        private IntPtr MouseCallback(int code, IntPtr wParam, IntPtr lParam)
+        {
+            if (code >= 0 && _accepting)
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    HookInputPacket packet = Capture(HookInputPacket.Mouse, unchecked((int)wParam.ToInt64()));
+                    Native.MSLLHOOKSTRUCT data = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                    packet.FirstX = packet.X = data.pt.X; packet.FirstY = packet.Y = data.pt.Y;
+                    packet.MouseData = data.mouseData; packet.Flags = data.flags;
+                    packet.NativeTime = data.time; packet.ExtraInfo = data.dwExtraInfo; packet.MoveSamples = 1;
+                    Interlocked.Exchange(ref _lastMouseTick, packet.TickCount);
+                    Publish(packet);
+                }
+                catch (Exception error) { _failure = error; }
+                finally { HookLatencyMonitor.Record(start); }
+            }
+            return Native.CallNextHookEx(_mouseHook, code, wParam, lParam);
+        }
+
+        // 仅模拟测试使用;仍通过同一个消息线程,绝不调用真实系统输入 API。
+        internal bool PostForTest(Action command)
+        {
+            if (_installNativeHooks) throw new InvalidOperationException("simulation only");
+            return Post(command);
+        }
+        internal bool PublishForTest(HookInputPacket packet)
+        {
+            return PostForTest(delegate { Publish(packet); });
+        }
+        internal bool PublishBatchForTest(HookInputPacket[] packets, ManualResetEvent completed)
+        {
+            if (_installNativeHooks) throw new InvalidOperationException("simulation only");
+            return PostForTest(delegate
+            {
+                if (packets != null) for (int i = 0; i < packets.Length; i++) Publish(packets[i]);
+                if (completed != null) completed.Set();
+            });
+        }
+
+        internal bool Stop(int timeoutMs)
+        {
+            Thread thread = _thread;
+            if (thread == null) return true;
+            lock (_commandGate)
+            {
+                if (_stopping == 0)
+                {
+                    _stopping = 1;
+                    _commands.Enqueue(delegate { _accepting = false; Unhook(true, true); Application.ExitThread(); });
+                }
+            }
+            IntPtr window = Interlocked.CompareExchange(ref _commandWindow, IntPtr.Zero, IntPtr.Zero);
+            if (window != IntPtr.Zero) Native.PostMessage(window, CommandMessage, IntPtr.Zero, IntPtr.Zero);
+            return thread.Join(Math.Max(0, timeoutMs));
+        }
+        public void Dispose() { if (Stop(3000)) _ready.Close(); }
+
+        private sealed class MessageWindow : NativeWindow
+        {
+            private readonly LowLevelHookThread _owner;
+            internal MessageWindow(LowLevelHookThread owner)
+            {
+                _owner = owner;
+                CreateParams cp = new CreateParams(); cp.Parent = new IntPtr(-3);
+                cp.Caption = "KeyMouseStats input"; CreateHandle(cp);
+            }
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == CommandMessage) { _owner.ExecuteCommands(); return; }
+                base.WndProc(ref message);
+            }
+            internal void Destroy() { DestroyHandle(); }
         }
     }
 
@@ -2225,14 +2678,14 @@ namespace KeyMouseStats
         private const int BaseW = 248;
         /// <summary>基准高 208 → 216:给底部「最近 5 分钟 APM」留出 8px 安全内边距,不再贴边。</summary>
         private const int BaseH = 216;
-        private readonly Native.HookProc _kbProc;
-        private readonly Native.HookProc _msProc;
-        private IntPtr _kbHook = IntPtr.Zero;
-        private IntPtr _msHook = IntPtr.Zero;
-        /// <summary>键盘/鼠标钩子各自最近一次收到事件的 TickCount,看门狗独立判断。</summary>
-        private long _lastKbTick;
-        private long _lastMsTick;
+        private readonly LowLevelHookThread _hookThread = new LowLevelHookThread();
+        private readonly HookInputPacket[] _hookDrain = new HookInputPacket[2048];
+        private readonly Queue<HookInputPacket> _deferredHookPackets = new Queue<HookInputPacket>();
+        /// <summary>钩子来源时刻与 UI 处理时刻分开;由 UI 唯一读写。</summary>
+        private long _lastHookBacklogLogTick;
+        private long _lastMouseRepairTick;
         private long _lastHealthTick;
+        private long _lastLatencyLogTick;
         private int _healthFailures;
         private bool _hookWarningShown;
 
@@ -2252,7 +2705,6 @@ namespace KeyMouseStats
         private readonly WheelAccumulator _wheelHorizontal = new WheelAccumulator();
         /// <summary>键盘原始输入探针:只报「有按键」,计数仍由低级钩子做。</summary>
         private readonly RawKeyInput _rawKeys = new RawKeyInput();
-        private long _lastKeyTick;
         private long _lastProbeRepairTick;
         private readonly MouseVectorTracker _mouseVectors=new MouseVectorTracker();
         private readonly ShortcutTracker _combos = new ShortcutTracker();
@@ -2328,8 +2780,6 @@ namespace KeyMouseStats
             Opacity = 0.96;
             TopMost = false;
 
-            _kbProc = KbHookProc;
-            _msProc = MsHookProc;
             KeyboardDeviceRegistry.ResolveCompleted = OnKeyboardResolveCompleted;
             MouseDeviceRegistry.ResolveCompleted = OnMouseResolveCompleted;
 
@@ -2425,6 +2875,7 @@ namespace KeyMouseStats
             ResetHover();   // 句柄重建(切穿透/改主题)后悬停状态必须归零,否则圆点会常亮
             _rawMouse.Register(Handle); // 鼠标穿透会重建句柄，需要重新注册。
             _rawKeys.Register(Handle);  // 键盘探针:只用来发现「钩子被摘」,不计数
+            _hookThread.SetNotificationWindow(Handle);
             ActivityMonitor.Register(Handle);
             _hotkeyRegistered = false;  // 句柄重建后快捷键注册也失效,按设置重来
             ApplyGlobalHotkey();
@@ -2434,6 +2885,7 @@ namespace KeyMouseStats
         {
             _rawMouse.Unregister();
             _rawKeys.Unregister();
+            _hookThread.SetNotificationWindow(IntPtr.Zero);
             ActivityMonitor.Unregister(Handle);
             if (_hotkeyRegistered) { try { Native.UnregisterHotKey(Handle, Native.HotkeyId); } catch { } _hotkeyRegistered = false; }
             base.OnHandleDestroyed(e);
@@ -2441,6 +2893,14 @@ namespace KeyMouseStats
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == LowLevelHookThread.InputReadyMessage)
+            {
+                DrainHookPackets(4096);
+                return;
+            }
+            // Raw Input 与 LL 包共同写 UI 统计和 Shadow SPSC 环;先消费所有已发布 LL 包,
+            // 再处理 WM_INPUT,避免消息泵调度顺序翻转同一按键/点击的边沿。
+            if (m.Msg == 0x00FF) DrainHookPackets(_hookThread.Packets.PendingCount);
             ActivityMonitor.Message(m.Msg, m.WParam);
             // Explorer 重启/登录后才建好任务栏:收到广播就把托盘图标重新加回去。
             if (WM_TASKBARCREATED != 0 && m.Msg == WM_TASKBARCREATED)
@@ -2513,6 +2973,14 @@ namespace KeyMouseStats
                     // 点击与滚轮改由原始输入计数:这条路径不经过低级钩子,
                     // 不会被 LowLevelHooksTimeout 摘掉,所以鼠标计数不再有「停摆」这种状态。
                     DispatchRawButtons(_rawMouse.LastButtonFlags, _rawMouse.LastWheelDelta);
+                    if (!ActivityMonitor.Busy
+                        && (counts > 0 || _rawMouse.LastButtonFlags != 0 || _rawMouse.LastWheelDelta != 0)
+                        && HookWatchdog.Elapsed(Environment.TickCount, _hookThread.LastMouseTick) > 1500
+                        && HookWatchdog.Elapsed(Environment.TickCount, _lastMouseRepairTick) >= 2000)
+                    {
+                        _lastMouseRepairTick = Environment.TickCount;
+                        _hookThread.Repair(false, true);
+                    }
 
                     bool calibrating = _distanceSettings != null && _distanceSettings.Collect(counts);
                     if(calibrating)_mouseVectors.Reset();
@@ -2611,6 +3079,9 @@ namespace KeyMouseStats
             }
 
             InstallHooks();
+            // 前台窗口解析从 UI 定时器/钩子彻底拆到独立后台线程(默认 250 ms)。
+            // UI 与钩子此后只读 Volatile 快照,OpenProcess/GetWindowText 不再阻塞消息泵。
+            ForegroundApp.StartSampler();
             // 自启是「计划任务」而不是注册表 Run:每次启动同步一次,把旧 Run 项迁过来、
             // 并保证任务指向当前这个 exe(复制改名之后自启才不会指向旧文件)。
             // 放到线程池:这一串要经过计划任务服务,万一它卡住,不能把装好钩子的 UI 线程一起拖住。
@@ -2632,8 +3103,8 @@ namespace KeyMouseStats
                 + " 读取失败=" + Store.LoadFailed
                 + " 托盘请求=" + (_tray != null && _tray.Visible)
                 + " 会话通知=" + ActivityMonitor.NotificationsReady
-                + " 键盘钩子=" + (_kbHook != IntPtr.Zero)
-                + " 鼠标钩子=" + (_msHook != IntPtr.Zero));
+                 + " 键盘钩子=" + _hookThread.KeyboardAlive
+                 + " 鼠标钩子=" + _hookThread.MouseAlive);
         }
 
         private void OnDisplaySettingsChanged(object sender, EventArgs e)
@@ -2726,37 +3197,10 @@ namespace KeyMouseStats
 
         private void InstallHooks()
         {
-            _combos.Seed(Native.IsKeyDown);
-            // 幂等:重复安装前必须先卸,否则旧钩子会一直挂在系统里。
-            ReleaseHooks();
-            InstallHooksRaw();
-            _lastKbTick = Environment.TickCount;
-            _lastMsTick = _lastKbTick;
-            _lastHealthTick = _lastKbTick;
-        }
-
-        /// <summary>真正调 SetWindowsHookEx 的地方。装失败不算致命:看门狗每 5 秒会再试。</summary>
-        private bool InstallHooksRaw()
-        {
-            bool kb = InstallKeyboardHookRaw();
-            bool ms = InstallMouseHookRaw();
-            return kb && ms;
-        }
-
-        private bool InstallKeyboardHookRaw()
-        {
-            IntPtr hMod = Native.GetModuleHandle(null);
-            _kbHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _kbProc, hMod, 0);
-            if (_kbHook == IntPtr.Zero) WarnHookInstallFailure();
-            return _kbHook != IntPtr.Zero;
-        }
-
-        private bool InstallMouseHookRaw()
-        {
-            IntPtr hMod = Native.GetModuleHandle(null);
-            _msHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _msProc, hMod, 0);
-            if (_msHook == IntPtr.Zero) WarnHookInstallFailure();
-            return _msHook != IntPtr.Zero;
+            bool alreadyStarted = _hookThread.ManagedThreadId != 0;
+            if (!_hookThread.Start()) WarnHookInstallFailure();
+            else if (!_hookThread.KeyboardAlive || !_hookThread.MouseAlive) WarnHookInstallFailure();
+            else if (alreadyStarted) _hookThread.Repair(true, true);
         }
 
         private void WarnHookInstallFailure()
@@ -2768,69 +3212,76 @@ namespace KeyMouseStats
                 ToolTipIcon.Warning);
         }
 
-        private void ReleaseHooks()
-        {
-            if (_kbHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
-            if (_msHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(_msHook); _msHook = IntPtr.Zero; }
-        }
-
         /// <summary>
-        /// 每 5 秒体检一次。两种信号会触发重装:
-        ///  * 钩子句柄变成 0(被安全软件或系统卸掉);
-        ///  * 句柄还在,但系统一直在收输入,我们 30 秒没记到任何事件(被 LowLevelHooksTimeout 静默摘钩)。
+        /// 每 5 秒检查句柄;被系统静默摘掉但句柄仍在时,由 RawInput 键盘/鼠标探针按设备活动快速修复。
         /// </summary>
         private void HookHealth()
         {
             long now = Environment.TickCount;
             if (HookWatchdog.Elapsed(now, _lastHealthTick) < HookWatchdog.CheckIntervalMs) return;
             _lastHealthTick = now;
-
-            bool kbAlive = _kbHook != IntPtr.Zero;
-            bool msAlive = _msHook != IntPtr.Zero;
-            uint idle = ActivityMonitor.SystemIdleMilliseconds();
-            bool kbRepair, msRepair;
-            HookWatchdog.Evaluate(kbAlive, msAlive, ActivityMonitor.Busy, idle,
-                HookWatchdog.Elapsed(now, _lastKbTick), HookWatchdog.Elapsed(now, _lastMsTick),
-                out kbRepair, out msRepair);
-            if (!kbRepair && !msRepair) { _healthFailures = 0; return; }
-
-            bool ok = true;
-            string reason = "";
-            if (kbRepair)
+            bool repairKeyboard = !_hookThread.KeyboardAlive;
+            bool repairMouse = !_hookThread.MouseAlive;
+            EventRing shadow = ShadowPipeline.Ring;
+            int shadowPending = shadow == null ? 0 : shadow.PendingCount;
+            if ((_hookThread.Packets.PendingCount >= HookPacketQueue.BacklogWarningThreshold
+                    || _deferredHookPackets.Count >= HookPacketQueue.BacklogWarningThreshold
+                    || shadowPending >= HookPacketQueue.BacklogWarningThreshold)
+                && HookWatchdog.Elapsed(now, _lastHookBacklogLogTick) >= 60000)
             {
-                reason += (kbAlive ? "键盘计数停滞" : "键盘钩子句柄丢失");
-                if (_kbHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
-                _combos.Seed(Native.IsKeyDown);   // 重装期间正按着的修饰键要重新对齐
-                if (InstallKeyboardHookRaw()) _lastKbTick = now;
-                else { ok = false; reason += "(重装失败)"; }
+                _lastHookBacklogLogTick = now;
+                Program.LogEvent("输入队列积压=" + _hookThread.Packets.PendingCount
+                    + " 峰值=" + _hookThread.Packets.PeakPending
+                    + " 合并移动=" + _hookThread.Packets.CoalescedMoves
+                    + " 扩容=" + _hookThread.Packets.OverflowGrowths
+                    + " 示例前待处理=" + _deferredHookPackets.Count
+                    + " Shadow积压=" + shadowPending
+                    + " Shadow转应急=" + (shadow == null ? 0 : shadow.ReroutedCount));
             }
-            if (msRepair)
+            if (ActivityMonitor.Busy || (!repairKeyboard && !repairMouse)) return;
+            if (!_hookThread.Start())
             {
-                if (reason.Length > 0) reason += " · ";
-                reason += (msAlive ? "鼠标计数停滞" : "鼠标钩子句柄丢失");
-                if (_msHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(_msHook); _msHook = IntPtr.Zero; }
-                if (InstallMouseHookRaw()) _lastMsTick = now;
-                else { ok = false; reason += "(重装失败)"; }
-            }
-
-            if (ok)
-            {
-                _healthFailures = 0;
-                Program.LogEvent("钩子自愈:" + reason + " → 已重装");
+                _healthFailures++;
+                if (_healthFailures == 3 && _tray != null)
+                    _tray.ShowBalloonTip(8000, "统计可能已经停摆", "键鼠钩子线程启动失败。", ToolTipIcon.Error);
                 return;
             }
-            _healthFailures++;
-            Program.LogEvent("钩子自愈:" + reason + " → 重装失败(第 " + _healthFailures + " 次)");
-            // 连续失败才值得打扰用户一次。
-            if (_healthFailures == 3)
-                _tray.ShowBalloonTip(8000, "统计可能已经停摆",
-                    "键鼠钩子反复安装失败,可能被安全软件拦截。把本程序加入白名单,或重启程序。", ToolTipIcon.Error);
+            if (_hookThread.Repair(repairKeyboard, repairMouse))
+            {
+                _healthFailures = 0;
+                Program.LogEvent("钩子自愈:键盘=" + repairKeyboard + " 鼠标=" + repairMouse + " → 已排队重装");
+            }
+            else _healthFailures++;
+        }
+
+        private void DrainHookPackets(int maximum)
+        {
+            if (_hookThread == null) return;
+            _hookThread.AcknowledgeNotification();
+            int drained = 0;
+            while (!SampleData.Active && _deferredHookPackets.Count > 0 && drained < maximum)
+            {
+                ProcessHookPacket(_deferredHookPackets.Dequeue());
+                drained++;
+            }
+            for (;;)
+            {
+                int count = _hookThread.Packets.Drain(_hookDrain, Math.Min(_hookDrain.Length, maximum - drained));
+                if (count <= 0) break;
+                for (int i = 0; i < count; i++) ProcessHookPacket(_hookDrain[i]);
+                drained += count;
+                if (drained >= maximum) break;
+            }
+            if (_hookThread.Packets.PendingCount > 0) _hookThread.SetNotificationWindow(Handle);
         }
 
         // ---------------------------------------------------------------- 钩子
 
         private void MarkDirty()
         {
+            // 版本号只在这里递增:钩子/原始输入/距离累计等真正改变可见数据的路径。
+            // Dashboard 据此做脏标记刷新;静置时版本不变,不会产生整窗重绘。
+            StatsRevision.Bump();
             _dirtyUI = true;
             _dirtySave = true;
         }
@@ -2861,197 +3312,137 @@ namespace KeyMouseStats
         private void FlushShadowMove()
         {
             if (!_shadowMovePending) return;
-            int delta = (int)Math.Round(_shadowMoveDistance);
-            if (delta > 0)
+            if (_shadowMoveDistance > 0.0)
             {
-                ShadowPipeline.Enqueue(InputEventKind.Move, IntPtr.Zero, 0,
-                    _shadowMoveX, _shadowMoveY, delta, _shadowMoveLast);
-                _shadowMoveDistance -= delta;
-            }
-            if (_shadowMoveDistance <= 0.0)
-            {
-                _shadowMovePending = false;
+                bool accepted = ShadowPipeline.EnqueueMove(_shadowMoveDistance, _shadowMoveX,
+                    _shadowMoveY, _shadowMoveLast);
+                if (!accepted) { _shadowMoveStart = _shadowMoveLast; return; }
                 _shadowMoveDistance = 0;
-                _shadowMoveStart = 0;
-                _shadowMoveLast = 0;
             }
-            else
+            _shadowMovePending = false;
+            _shadowMoveStart = 0;
+            _shadowMoveLast = 0;
+        }
+
+        private void ProcessHookPacket(HookInputPacket packet)
+        {
+            if (packet.Kind == HookInputPacket.Reset)
             {
-                // 保留不足 1 px 的余数,从最后一次采样重新开窗。
-                _shadowMoveStart = _shadowMoveLast;
+                if ((packet.Message & 1) != 0)
+                {
+                    _combos.Seed(delegate(int key) { return packet.Seeded(key); });
+                }
+                if ((packet.Message & 2) != 0)
+                {
+                    _lastValid = false;
+                    _mouseVectors.Reset();
+                }
+                return;
+            }
+            if (packet.SampleActive) return;
+            if (SampleData.Active)
+            {
+                _deferredHookPackets.Enqueue(packet);
+                return;
+            }
+            if (packet.Kind == HookInputPacket.Keyboard) ProcessKeyboardPacket(packet);
+            else if (packet.Kind == HookInputPacket.Mouse) ProcessMousePacket(packet);
+        }
+
+        private void ProcessKeyboardPacket(HookInputPacket packet)
+        {
+            int msg = packet.Message;
+            FlushShadowMove();
+            if (msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP)
+            {
+                _combos.Process(msg, (int)packet.Vk, packet.Scan, packet.Flags);
+                int released = ShortcutTracker.Normalize((int)packet.Vk, packet.Scan, packet.Flags);
+                HoldTracker.Release(released, packet.Ticks);
+                ShadowPipeline.Enqueue(InputEventKind.KeyUp, packet.Window, released, 0, 0, 0, packet.Ticks);
+                MarkDirty();
+            }
+            if ((msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN) && packet.Vk != 0)
+            {
+                int vk = (int)packet.Vk;
+                bool firstPress;
+                string combo = _combos.Process(msg, vk, packet.Scan, packet.Flags, packet.Ticks, out firstPress);
+                if (!firstPress) return;
+                DateTime now = packet.WallTime;
+                if (Store.Day != now.Date) Store.RollDay(now.Date);
+                AppUsage foreground = ForegroundApp.Cached();
+                vk = ShortcutTracker.Normalize(vk, packet.Scan, packet.Flags);
+                ShadowPipeline.Enqueue(InputEventKind.KeyDown, packet.Window, vk, 0, 0, 0, packet.Ticks);
+                DayRecord t = Store.Today;
+                ShortcutStats.Add(t, combo);
+                t.Keys++; t.HourKeys[now.Hour]++;
+                long c; t.KeyCounts.TryGetValue(vk, out c); t.KeyCounts[vk] = c + 1;
+                if (_rawKeys == null || !_rawKeys.Registered || _rawKeys.ReadFailed) PeripheralWear.CountUnknown(vk);
+                KeyboardHeat.Record(t, vk, packet.Scan, packet.Flags);
+                Store.Total.Keys++;
+                HoldTracker.Press(t, vk, packet.Ticks);
+                AppActivity.Record(t, foreground, 0, KeySemantics.Group(vk));
+                LiveRate.AddKey(); MarkDirty();
             }
         }
 
-        private IntPtr KbHookProc(int code, IntPtr wParam, IntPtr lParam)
+        private void ProcessMousePacket(HookInputPacket packet)
         {
-            if (code >= 0)
+            int msg = packet.Message;
+            DateTime now = packet.WallTime;
+            if (Store.Day != now.Date) Store.RollDay(now.Date);
+            bool isClick = msg == Native.WM_LBUTTONDOWN || msg == Native.WM_RBUTTONDOWN
+                || msg == Native.WM_MBUTTONDOWN || msg == Native.WM_XBUTTONDOWN;
+            bool isWheel = msg == Native.WM_MOUSEWHEEL || msg == Native.WM_MOUSEHWHEEL;
+            if (isClick || isWheel) FlushShadowMove();
+            bool countHere = !(_rawMouse.Registered && !_rawMouse.ReadFailed);
+            DayRecord t = Store.Today;
+            Counters g = Store.Total;
+            int button = Native.MouseButtonId(msg, packet.MouseData);
+            long vectorNow = (long)(packet.Ticks * (1000.0 / System.Diagnostics.Stopwatch.Frequency));
+            bool calibrating = _distanceSettings != null && _distanceSettings.Collect(0);
+            if (button != 0)
             {
-                long nowTick = Environment.TickCount;
-                _lastKbTick = nowTick;        // 看门狗:键盘钩子确实收到了事件
-                _lastKeyTick = nowTick;       // 键盘探针用它判断「钩子还活着」
-                // 示例预览期间不记账:既不累加示例记录,也不入环写库;但仍把事件交还系统。
-                if (SampleData.Active) return Native.CallNextHookEx(_kbHook, code, wParam, lParam);
-                try
-                {
-                    int msg = unchecked((int)wParam.ToInt64());
-                    FlushShadowMove();
-                    if (msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP)
-                    {
-                        Native.KBDLLHOOKSTRUCT released = (Native.KBDLLHOOKSTRUCT)
-                            Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
-                        _combos.Process(msg, (int)released.vkCode, released.scanCode, released.flags);
-                        HoldTracker.Release(ShortcutTracker.Normalize((int)released.vkCode, released.scanCode, released.flags), System.Diagnostics.Stopwatch.GetTimestamp());
-                        ShadowPipeline.Enqueue(InputEventKind.KeyUp, Native.GetForegroundWindow(),
-                            ShortcutTracker.Normalize((int)released.vkCode, released.scanCode, released.flags),
-                            0, 0, 0, System.Diagnostics.Stopwatch.GetTimestamp());
-                        // 1.7.6:抬起会结算样本与墙钟占用(全量累计随之变化),所以抬起也要标记待保存。
-                        MarkDirty();
-                    }
-                    if (msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN)
-                    {
-                        // 按下时刻必须在这里取:后面的前台应用抓取(跨进程 GetWindowText)与记账
-                        // 可能阻塞几十到几百毫秒,晚取会把每一次按住时长都系统性地算短。
-                        long downTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                        Native.KBDLLHOOKSTRUCT info = (Native.KBDLLHOOKSTRUCT)
-                            Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
-                        if (info.vkCode != 0)
-                        {
-                            int vk = (int)info.vkCode;
-                            bool firstPress;
-                            string combo = _combos.Process(msg, vk, info.scanCode, info.flags, downTicks, out firstPress);
-                            if (firstPress)
-                            {
-                                DateTime now = DateTime.Now;
-                                if (Store.Day != now.Date) Store.RollDay(now.Date);
-                                // v3.0:钩子里不再做跨进程解析 —— Capture() 会让回调超过
-                                // LowLevelHooksTimeout(300 ms)被系统静默摘钩。这里只取廉价 HWND 入环,
-                                // 归属由后台写线程按 HWND 解析。
-                                IntPtr hwnd = Native.GetForegroundWindow();
-                                AppUsage foreground = ForegroundApp.Cached();
-                                vk = ShortcutTracker.Normalize(vk, info.scanCode, info.flags);
-                                ShadowPipeline.Enqueue(InputEventKind.KeyDown, hwnd, vk, 0, 0, 0, downTicks);
-                                DayRecord t = Store.Today;
-                                ShortcutStats.Add(t, combo);
-                                t.Keys++;
-                                t.HourKeys[now.Hour]++;
-                                long c;
-                                t.KeyCounts.TryGetValue(vk, out c);
-                                t.KeyCounts[vk] = c + 1;
-                                // 多键盘磨损由 RawInput 每设备位图负责;只有 RawInput 不可用时
-                                // 才回退到 unknown 档案,避免同一次击键被两条路径各记一次。
-                                if (_rawKeys == null || !_rawKeys.Registered || _rawKeys.ReadFailed)
-                                    PeripheralWear.CountUnknown(vk);
-                                KeyboardHeat.Record(t, vk, info.scanCode, info.flags);
-                                Store.Total.Keys++;
-                                HoldTracker.Press(t, vk, downTicks);
-                                AppActivity.Record(t, foreground, 0, KeySemantics.Group(vk));
-                                LiveRate.AddKey();
-                                MarkDirty();
-                            }
-                        }
-                    }
-                }
-                catch { }
+                if (isClick && button <= 5) ClickHeat.Record(t, packet.X, packet.Y, button);
+                // 按下和抬起都只由 LL 路径更新 held;RawInput 仍负责全局点击计数/设备磨损。
+                if (!calibrating) _mouseVectors.Button(t, vectorNow, button, isClick);
             }
-            return Native.CallNextHookEx(_kbHook, code, wParam, lParam);
-        }
-
-        private IntPtr MsHookProc(int code, IntPtr wParam, IntPtr lParam)
-        {
-            if (code >= 0)
+            int h = now.Hour;
+            if (msg == Native.WM_MOUSEMOVE)
             {
-                long nowTick = Environment.TickCount;
-                _lastMsTick = nowTick;        // 看门狗:鼠标钩子确实收到了事件
-                // 鼠标事件不算键盘存活证据:
-                // (这里不更新 _lastKeyTick)
-                // 示例预览期间不记账(同上)。
-                if (SampleData.Active) return Native.CallNextHookEx(_msHook, code, wParam, lParam);
-                try
+                double distance = packet.InteriorDistance;
+                if (_lastValid)
                 {
-                    int msg = unchecked((int)wParam.ToInt64());
-                    Native.MSLLHOOKSTRUCT info = (Native.MSLLHOOKSTRUCT)
-                        Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                    DateTime now = DateTime.Now;
-                    if (Store.Day != now.Date) Store.RollDay(now.Date);
-                    bool isClick = msg == Native.WM_LBUTTONDOWN || msg == Native.WM_RBUTTONDOWN
-                        || msg == Native.WM_MBUTTONDOWN || msg == Native.WM_XBUTTONDOWN;
-                    bool isWheel = msg == Native.WM_MOUSEWHEEL || msg == Native.WM_MOUSEHWHEEL;
-                    // 点击/滚轮前先结清待入环的移动,保证 ShadowPipeline 里事件顺序不反。
-                    if (isClick || isWheel) FlushShadowMove();
-                    // 原始输入可用时,点击/滚轮由 WM_INPUT 那条路径计数(它不会被摘钩),
-                    // 这里只保留作为「原始输入注册失败」时的兜底。
-                    // Raw 注册成功但读取失败时必须回退到钩子,否则会永久失明。
-                    bool countHere = !(_rawMouse.Registered && !_rawMouse.ReadFailed);
-                    if (countHere && (isClick || isWheel)) AppActivity.Record(Store.Today, ForegroundApp.Cached(), isClick ? 1 : 2);
-                    DayRecord t = Store.Today;
-                    Counters g = Store.Total;
-                    // 钩子与 Raw Input 共用 Native.MouseButtonId 的编号:侧键固定 4/5。
-                    // 这样 Raw 按下记 4、钩子抬起也移除 4,不会再让 MouseVectorTracker.held 残留。
-                    int button = Native.MouseButtonId(msg, info.mouseData);
-                    // 2.0.7:钩子拿到的是精确屏幕坐标,点击热区优先在这里记录;原始输入那条路
-                    // 用 GetCursorPos 兜底(两条路看到的是同一次按下,ClickHeat 内部 30 ms 去重)。
-                    if (isClick && button != 0) ClickHeat.Record(t, info.pt.X, info.pt.Y, button);
-                    // 按下事件由原始输入计数(见 DispatchRawButtons),这里只处理「抬起」和兜底,
-                    // 免得同一次点击被两条路径各记一遍。
-                    if(button!=0&&(!isClick||(countHere&&_rawMouse.RelativeSeen&&!(_distanceSettings!=null&&_distanceSettings.Collect(0)))))_mouseVectors.Button(t,VectorNow(),button,isClick);
-                    int h = now.Hour;
-                    if (countHere || !(isClick || isWheel))
-                    {
-                        // v3.0:一次取句柄与时刻供各分支入环;GetForegroundWindow 是本地轻调用。
-                        IntPtr evtHwnd = isClick ? Native.GetForegroundWindow() : IntPtr.Zero;
-                        long evtTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                        switch (msg)
-                        {
-                            case Native.WM_MOUSEMOVE:
-                                if (_lastValid)
-                                {
-                                    int dx = info.pt.X - _lastX;
-                                    int dy = info.pt.Y - _lastY;
-                                    double d = Math.Sqrt((double)dx * dx + (double)dy * dy);
-                                    t.MovePx += d;
-                                    g.MovePx += d;
-                                    QueueShadowMove(info.pt.X, info.pt.Y, d, evtTicks);
-                                }
-                                _lastX = info.pt.X;
-                                _lastY = info.pt.Y;
-                                _lastValid = true;
-                                MarkDirty();
-                                break;
-                            case Native.WM_LBUTTONDOWN:
-                                t.Clicks++; t.Left++; t.HourClicks[h]++;
-                                g.Clicks++; g.Left++;
-                                ShadowPipeline.Enqueue(InputEventKind.MouseDown, evtHwnd, 1, info.pt.X, info.pt.Y, 0, evtTicks);
-                                LiveRate.AddClick(); MarkDirty(); break;
-                            case Native.WM_RBUTTONDOWN:
-                                t.Clicks++; t.Right++; t.HourClicks[h]++;
-                                g.Clicks++; g.Right++;
-                                ShadowPipeline.Enqueue(InputEventKind.MouseDown, evtHwnd, 2, info.pt.X, info.pt.Y, 0, evtTicks);
-                                LiveRate.AddClick(); MarkDirty(); break;
-                            case Native.WM_MBUTTONDOWN:
-                                t.Clicks++; t.Middle++; t.HourClicks[h]++;
-                                g.Clicks++; g.Middle++;
-                                ShadowPipeline.Enqueue(InputEventKind.MouseDown, evtHwnd, 3, info.pt.X, info.pt.Y, 0, evtTicks);
-                                LiveRate.AddClick(); MarkDirty(); break;
-                            case Native.WM_XBUTTONDOWN:
-                                t.Clicks++; t.XButtons++; t.HourClicks[h]++;
-                                g.Clicks++; g.XButtons++;
-                                ShadowPipeline.Enqueue(InputEventKind.MouseDown, evtHwnd, button, info.pt.X, info.pt.Y, 0, evtTicks);
-                                LiveRate.AddClick(); MarkDirty(); break;
-                            case Native.WM_MOUSEWHEEL:
-                            case Native.WM_MOUSEHWHEEL:
-                                t.Wheel++;
-                                g.Wheel++;
-                                if (msg == Native.WM_MOUSEHWHEEL) { t.HWheel++; g.HWheel++; }
-                                ShadowPipeline.Enqueue(InputEventKind.Wheel, evtHwnd, 0, info.pt.X, info.pt.Y, (short)((info.mouseData >> 16) & 0xFFFF), evtTicks);
-                                MarkDirty(); break;
-                        }
-                        if (isClick && countHere && button != 0)
-                            PeripheralMouseWear.CountUnknown(button, DateTime.Now);
-                    }
+                    int dx = packet.FirstX - _lastX, dy = packet.FirstY - _lastY;
+                    distance += Math.Sqrt((double)dx * dx + (double)dy * dy);
                 }
-                catch { }
+                t.MovePx += distance; g.MovePx += distance;
+                QueueShadowMove(packet.X, packet.Y, distance, packet.Ticks);
+                _lastX = packet.X; _lastY = packet.Y; _lastValid = true;
+                MarkDirty(); return;
             }
-            return Native.CallNextHookEx(_msHook, code, wParam, lParam);
+            if (isClick && countHere && button != 0)
+            {
+                AppActivity.Record(t, ForegroundApp.Cached(), 1);
+                t.Clicks++; t.HourClicks[h]++; g.Clicks++;
+                switch (button)
+                {
+                    case 1: t.Left++; g.Left++; break;
+                    case 2: t.Right++; g.Right++; break;
+                    case 3: t.Middle++; g.Middle++; break;
+                    default: t.XButtons++; g.XButtons++; break;
+                }
+                ShadowPipeline.Enqueue(InputEventKind.MouseDown, packet.Window, button, packet.X, packet.Y, 0, packet.Ticks);
+                LiveRate.AddClick(); MarkDirty();
+                PeripheralMouseWear.CountUnknown(button, packet.WallTime);
+            }
+            else if (isWheel && countHere)
+            {
+                t.Wheel++; g.Wheel++;
+                if (msg == Native.WM_MOUSEHWHEEL) { t.HWheel++; g.HWheel++; }
+                ShadowPipeline.Enqueue(InputEventKind.Wheel, packet.Window, 0, packet.X, packet.Y,
+                    (short)((packet.MouseData >> 16) & 0xFFFF), packet.Ticks);
+                MarkDirty();
+            }
         }
 
         // ---------------------------------------------------------------- 原始输入计数(点击/滚轮)
@@ -3107,8 +3498,6 @@ namespace KeyMouseStats
                 case 3: t.Middle++; g.Middle++; break;
                 default: t.XButtons++; g.XButtons++; break;
             }
-            if (_rawMouse.RelativeSeen && (_distanceSettings == null || !_distanceSettings.Collect(0)))
-                _mouseVectors.Button(t, VectorNow(), button, true);
             // 2.0.7:钩子被系统摘掉时点击仍由原始输入计数,位置用当前光标补上。
             Native.POINT cursor;
             bool haveCursor = Native.GetCursorPos(out cursor);
@@ -3149,12 +3538,13 @@ namespace KeyMouseStats
         /// </summary>
         private void NoteRawKeyArrived()
         {
+            if (ActivityMonitor.Busy) return;
             long now = Environment.TickCount;
-            if (now - _lastKeyTick <= 1500) return;          // 钩子还活着,正常
-            if (now - _lastProbeRepairTick < 2000) return;   // 别在 1 秒内反复重装
+            if (HookWatchdog.Elapsed(now, _hookThread.LastKeyboardTick) <= 1500) return;
+            if (HookWatchdog.Elapsed(now, _lastProbeRepairTick) < 2000) return;
             _lastProbeRepairTick = now;
             Program.LogEvent("键盘探针:系统有按键但钩子 1.5 秒无事件 → 重装");
-            InstallHooks();
+            if (_hookThread.Start()) _hookThread.Repair(true, false);
         }
 
         // ---------------------------------------------------------------- 绘制
@@ -4010,6 +4400,7 @@ namespace KeyMouseStats
         private long _lastTickStamp;
         private void OnTick(object sender, EventArgs e)
         {
+            DrainHookPackets(4096);
             FlushShadowMove();
             long saveFailure = Store.SaveFailureVersion;
             if (saveFailure != _lastSaveFailureVersion)
@@ -4036,6 +4427,14 @@ namespace KeyMouseStats
             // 钩子体检:每 5 秒一次,被系统/安全软件摘掉后自己装回来,不用用户重启。
             try { HookHealth(); } catch (Exception error) { Program.LogFailure("钩子体检", error); }
 
+            // 钩子耗时基线:每分钟写一行 P50/P99/最大,便于现场回归 LowLevelHooksTimeout。
+            if (HookLatencyMonitor.Count > 0 &&
+                HookWatchdog.Elapsed(Environment.TickCount, _lastLatencyLogTick) >= 60000)
+            {
+                _lastLatencyLogTick = Environment.TickCount;
+                Program.LogEvent("钩子耗时 " + HookLatencyMonitor.Describe());
+            }
+
             // 会话通知注册:登录瞬间可能失败;每 5 秒重试,成功后不再调用。
             if (!ActivityMonitor.NotificationsReady &&
                 HookWatchdog.Elapsed(Environment.TickCount, _lastSessionRetry) >= 5000)
@@ -4050,7 +4449,9 @@ namespace KeyMouseStats
             ActiveSession previousSession = ActivityMonitor.CurrentSession;
             LiveRate.Tick();
             CheckWellbeing();
-            if (ActivityMonitor.Tick()) MarkDirty();
+            // 时间积分(活跃秒/空闲秒)只影响本窗口的计时显示,不算「可见数据版本变化」;
+            // 否则静置时也会每秒整窗重绘 Dashboard。版本号只由真实输入/窗口切换递增。
+            if (ActivityMonitor.Tick()) { _dirtyUI = true; _dirtySave = true; }
             UpdateFocusState(DateTime.Now);
             if (previousTrend != LiveRate.TrendVersion || previousApm != LiveRate.Apm || !object.ReferenceEquals(previousSession, ActivityMonitor.CurrentSession)) _dirtyUI = true;
 
@@ -4058,6 +4459,7 @@ namespace KeyMouseStats
             {
                 Store.SaveAsync();   // 序列化已捕获昨天,滚动日期不会影响它
                 Store.RollDay(DateTime.Today);
+                StatsRevision.Bump();   // 跨日:今日卡片/排行全部换数据
                 _dirtySave = true;
                 _dirtyUI = true;
             }
@@ -4221,10 +4623,23 @@ namespace KeyMouseStats
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            if (e.Cancel) return;
+            // 停止生产者并等待专属消息线程卸钩;Run finally 会先发布最后一个 Move。
+            if (!_hookThread.Stop(3000)) Program.LogEvent("退出:钩子线程停止超时");
+            // 示例页只暂存真实统计引用;退出时先还原,再处理进入预览前已采样的包。
+            if (SampleData.Active) SampleData.Exit();
+            while (_hookThread.Packets.PendingCount > 0) DrainHookPackets(65536);
+            while (_deferredHookPackets.Count > 0) ProcessHookPacket(_deferredHookPackets.Dequeue());
             FlushShadowMove();
-            SaveNow(true);
-            // 退出前把环形缓冲里剩下的样本落库,最多等 3 秒。
+            long deadline = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
+            while (_shadowMovePending && System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
+            {
+                ShadowPipeline.Flush(50);
+                FlushShadowMove();
+            }
+            // 退出前把环形缓冲里剩下的样本落库,最多等 3 秒;文本快照也只在此后生成。
             ShadowPipeline.Flush(3000);
+            SaveNow(true);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -4243,7 +4658,9 @@ namespace KeyMouseStats
                 try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
                 _displaySettingsHooked = false;
             }
-            ReleaseHooks();
+            _hookThread.Dispose();
+            ForegroundApp.StopSampler();
+            if (HookLatencyMonitor.Count > 0) Program.LogEvent("钩子耗时(退出) " + HookLatencyMonitor.Describe());
             if (_storageTimer != null) { _storageTimer.Dispose(); _storageTimer = null; }
             if (_trayTimer != null) { _trayTimer.Stop(); _trayTimer.Dispose(); _trayTimer = null; }
             if (_timer != null) { _timer.Stop(); _timer.Dispose(); }

@@ -264,7 +264,7 @@ public sealed class AppCategoryStore
 
     private static void EnsureSchema(SqliteConnection connection)
     {
-        KmsSchema.Ensure(connection, "4.2.0");
+        KmsSchema.Ensure(connection, Kms.Core.BuildInfo.Version);
     }
 
     private static int ScalarInt(

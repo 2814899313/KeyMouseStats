@@ -203,7 +203,10 @@ namespace KeyMouseStats
             uint idle = IdleMilliseconds(unchecked((uint)Environment.TickCount), input.Time);
             DateTime wall = DateTime.Now;
             long monotonicMs=(long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency));
-            AppTelemetry.Prepare(wall, ForegroundApp.Capture());
+            // 前台窗口由后台采样线程每 250 ms 发布一次不可变快照。
+            // UI 定时器这里只做一次 Volatile.Read,绝不再同步调用 OpenProcess /
+            // QueryFullProcessImageName / GetWindowText 这类跨进程 API。
+            AppTelemetry.Prepare(wall, ForegroundApp.Cached());
             bool changed = Tracker.Sample(wall, monotonicMs,
                 idle / 1000.0, Store.IdleThresholdSeconds);
             AppTelemetry.Finish(wall, changed, IsActive);

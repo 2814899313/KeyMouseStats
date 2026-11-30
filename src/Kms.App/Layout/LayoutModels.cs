@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Kms.Render.Tokens;
 
 namespace Kms.App.Layout;
 
@@ -6,7 +7,7 @@ namespace Kms.App.Layout;
 /// 单个模块在页面中的声明式位置。JSON 字段使用 camelCase，
 /// 由 <see cref="LayoutJsonContext"/> 源生成器序列化，不经过反射。
 /// </summary>
-public sealed class WidgetPlacement
+public class BentoItemLayout
 {
     public string ModuleId { get; set; } = "";
 
@@ -20,6 +21,12 @@ public sealed class WidgetPlacement
 
     public int RowSpan { get; set; } = 1;
 
+    public WidgetStyleOverride? Style { get; set; }
+}
+
+/// <summary>现有模块放置协议；继承单卡布局模型，保持旧版 JSON 形状不变。</summary>
+public sealed class WidgetPlacement : BentoItemLayout
+{
     public WidgetPlacement Clone() => new()
     {
         ModuleId = ModuleId,
@@ -27,7 +34,8 @@ public sealed class WidgetPlacement
         Col = Col,
         Row = Row,
         ColSpan = ColSpan,
-        RowSpan = RowSpan
+        RowSpan = RowSpan,
+        Style = Style is null ? null : Style with { }
     };
 }
 
@@ -71,6 +79,8 @@ public sealed class LayoutDocument
 [JsonSerializable(typeof(LayoutDocument))]
 [JsonSerializable(typeof(PageLayoutConfig))]
 [JsonSerializable(typeof(WidgetPlacement))]
+[JsonSerializable(typeof(BentoItemLayout))]
+[JsonSerializable(typeof(WidgetStyleOverride))]
 [JsonSerializable(typeof(List<PageLayoutConfig>))]
 [JsonSerializable(typeof(List<WidgetPlacement>))]
 public partial class LayoutJsonContext : JsonSerializerContext;

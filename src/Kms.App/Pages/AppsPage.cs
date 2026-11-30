@@ -14,7 +14,7 @@ namespace Kms.App.Pages;
 /// 应用统计：全局范围聚合、时长构成、排序表、键位组分布。
 /// 4.1.0 起由 BentoGridPanel + LayoutConfigService 声明式驱动，内容区零滚动。
 /// </summary>
-public sealed class AppsPage : UserControl
+public sealed class AppsPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.AppsPageId;
 
@@ -31,6 +31,12 @@ public sealed class AppsPage : UserControl
     private AppsRankingView? _ranking;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public AppsPage(
         StatsData data,
@@ -370,4 +376,26 @@ public sealed class AppsPage : UserControl
         _root.RowSpacing = compact ? 8 : tall ? 14 : 10;
         _editor.Spacing = compact ? 8 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        int sort = _model.Sort;
+        _model.CategoryChanged -= ReloadApps;
+        _model = new AppsWidgetModel(_data, _scope, _appContext) { Sort = sort };
+        _model.CategoryChanged += ReloadApps;
+        _models.Clear();
+        _editor.RefreshLive();
+        SyncRanking();
+        BuildFilters();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

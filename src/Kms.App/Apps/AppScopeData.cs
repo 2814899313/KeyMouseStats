@@ -74,7 +74,7 @@ public static class AppScopeData
             AppHourlyBucket bucket = profile.Hours[hour];
             totals.HourKeys[hour] = bucket.Keys;
             totals.HourClicks[hour] = bucket.Clicks;
-            totals.ActiveHours[hour] = bucket.ActiveSeconds / 60.0;
+            totals.ActiveHours[hour] = bucket.ActiveSeconds;
         }
 
         foreach (AppKeyCount key in profile.Keys)
@@ -131,6 +131,14 @@ public static class AppScopeData
             result.ActiveSeconds += app.ActiveSeconds;
             result.AppObservedSeconds += app.ActiveSeconds;
             result.Apps[app.Id] = app;
+        }
+
+        foreach ((string path, long[] groups) in day.AppInputGroups)
+        {
+            if (scope.Contains(path))
+            {
+                result.AppInputGroups[path] = (long[])groups.Clone();
+            }
         }
 
         if (day.Sessions.Count > 0)

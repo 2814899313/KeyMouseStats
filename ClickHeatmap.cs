@@ -682,7 +682,9 @@ namespace KeyMouseStats
         /// <summary>0 全部点击 / 1 左键 / 2 右键 / 3 中键(Milestone 2 / 3.3)。</summary>
         private int _clickChannel;
         private readonly List<RectangleF> _clickGridRects = new List<RectangleF>();
+        private readonly List<RectangleF> _clickGridProjectedRects = new List<RectangleF>();
         private int _clickGridHover = -1;
+        private int _clickCellHover = -1;
         private ContextMenuStrip _clickScreenMenu;
         private Bitmap _clickPlate;
         private string _clickStamp;
@@ -694,6 +696,7 @@ namespace KeyMouseStats
         private readonly List<RectangleF> _clickCellRects = new List<RectangleF>();
         private readonly List<int> _clickCellKeys = new List<int>();
         private readonly List<long> _clickCellCounts = new List<long>();
+        private readonly Dictionary<int, int> _clickCellIndexByKey = new Dictionary<int, int>();
         private ClickHeat.Aggregate _clickCache;
         private int _clickCacheRange = -1;
         private long _clickCacheSignature;
@@ -792,8 +795,14 @@ namespace KeyMouseStats
             _clickCache = null;
             _clickStamp = null;
             _clickGridHover = -1;
+            _clickCellHover = -1;
             _clickScreenRects = new Rectangle[0];
             _clickScreenBounds = Rectangle.Empty;
+            _clickGridProjectedRects.Clear();
+            _clickCellIndexByKey.Clear();
+            _clickCellRects.Clear();
+            _clickCellKeys.Clear();
+            _clickCellCounts.Clear();
             if (_clickPlate != null) { _clickPlate.Dispose(); _clickPlate = null; }
         }
 
@@ -860,7 +869,15 @@ namespace KeyMouseStats
         private void PaintClickHeat(Graphics g)
         {
             PaintClickRangeChips(g);
-            if (_clickActionView) { PaintMouseAction(g); return; }
+            if (_clickActionView)
+            {
+                _clickGridRects.Clear();
+                _clickGridProjectedRects.Clear();
+                _clickGridHover = -1;
+                _clickCellHover = -1;
+                PaintMouseAction(g);
+                return;
+            }
 
             Screen[] screens = Screen.AllScreens;
             int screenIndex = ClickScreenIndex(screens);
@@ -944,6 +961,7 @@ namespace KeyMouseStats
             float gridX = Cx + heatLeft + 28, gridW = Math.Max(72f, Cw - heatLeft - 44f), cellW = gridW / 3f;
             PointF gridMouse = MouseContent();
             _clickGridRects.Clear();
+            _clickGridProjectedRects.Clear();
             _clickGridHover = -1;
             long regionMax = 0;
             for (int i = 0; i < 9; i++) if (aggregate.Regions[i] > regionMax) regionMax = aggregate.Regions[i];
@@ -952,6 +970,12 @@ namespace KeyMouseStats
                 int row = i / 3, col = i % 3;
                 RectangleF cell = new RectangleF(gridX + col * cellW + 2, gridY + row * cellH + 2, cellW - 4, cellH - 4);
                 _clickGridRects.Add(cell);
+                Rectangle region = new Rectangle(
+                    regionArea.X + col * regionArea.Width / 3,
+                    regionArea.Y + row * regionArea.Height / 3,
+                    Math.Max(1, regionArea.Width / 3),
+                    Math.Max(1, regionArea.Height / 3));
+                _clickGridProjectedRects.Add(_clickProjection == null ? RectangleF.Empty : _clickProjection.ToContent(region));
                 if (cell.Contains(gridMouse))
                 {
                     _clickGridHover = i;
@@ -976,13 +1000,7 @@ namespace KeyMouseStats
             // 九宫格悬停联动:在主图对应屏幕上打一层聚光矩形,不用文字也能对上位置。
             if (_clickGridHover >= 0 && chosen != null && _clickProjection != null)
             {
-                int hoverRow = _clickGridHover / 3, hoverCol = _clickGridHover % 3;
-                Rectangle region = new Rectangle(
-                    regionArea.X + hoverCol * regionArea.Width / 3,
-                    regionArea.Y + hoverRow * regionArea.Height / 3,
-                    Math.Max(1, regionArea.Width / 3),
-                    Math.Max(1, regionArea.Height / 3));
-                RectangleF projected = _clickProjection.ToContent(region);
+                RectangleF projected = ClickGridProjectionRect(_clickGridHover);
                 using (SolidBrush glow = new SolidBrush(Color.FromArgb(56, Cblue))) g.FillRectangle(glow, projected);
                 using (Pen outline = new Pen(Cblue, 2f)) g.DrawRectangle(outline, projected.X, projected.Y, projected.Width, projected.Height);
                 using (SolidBrush ink = new SolidBrush(Ctext))
@@ -1265,6 +1283,7 @@ namespace KeyMouseStats
             _clickCellRects.Clear();
             _clickCellKeys.Clear();
             _clickCellCounts.Clear();
+            _clickCellIndexByKey.Clear();
 
             // 极简显示器外框:先描边框与支架,再画玻璃面板,保证描边落在底纹之下。
             for (int i = 0; i < screens.Length; i++)
@@ -1326,6 +1345,7 @@ namespace KeyMouseStats
                 _clickCellRects.Add(rect);
                 _clickCellKeys.Add(pair.Key);
                 _clickCellCounts.Add(pair.Value);
+                _clickCellIndexByKey[pair.Key] = _clickCellRects.Count - 1;
             }
 
             // 系统轮廓骨架:底部任务栏 + 顶部标题/标签栏参考线,帮用户把热区与桌面位置对上。
@@ -1468,6 +1488,19 @@ namespace KeyMouseStats
             return aggregate.Cells.TryGetValue(key, out count);
         }
 
+        /// <summary>命中已绘制点击格索引;鼠标移动不扫描聚合数据或格子矩形列表。</summary>
+        private int ClickCellHoverAt(PointF contentPoint)
+        {
+            if (_clickProjection == null || !_clickTray.Contains(contentPoint)) return -1;
+            int sx, sy;
+            if (!_clickProjection.TryUnproject(contentPoint, out sx, out sy)) return -1;
+            if (!ClickHeat.OnAnyScreen(sx, sy, _clickScreenRects)) return -1;
+            int cellX, cellY;
+            int key = ClickHeat.CellOf(sx, sy, out cellX, out cellY);
+            int index;
+            return _clickCellIndexByKey.TryGetValue(key, out index) ? index : -1;
+        }
+
         private void PaintClickHover(Graphics g, ClickHeat.Aggregate aggregate)
         {
             _hoverDetail = "";
@@ -1481,12 +1514,12 @@ namespace KeyMouseStats
             int hoverY = ClickHeat.CellLeft(cellY) + ClickHeat.Cell / 2;
             int screenNo = ScreenIndexOfPoint(hoverX, hoverY);
 
-            for (int i = 0; i < _clickCellKeys.Count; i++)
+            int hoveredIndex;
+            if (_clickCellIndexByKey.TryGetValue(key, out hoveredIndex)
+                && hoveredIndex >= 0 && hoveredIndex < _clickCellRects.Count)
             {
-                if (_clickCellKeys[i] != key) continue;
-                RectangleF rect = _clickCellRects[i];
+                RectangleF rect = _clickCellRects[hoveredIndex];
                 using (Pen pen = new Pen(ArtTheme.Current.OnAccent, 1.6f)) g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
-                break;
             }
 
             Rectangle regionArea = aggregate.RegionArea;

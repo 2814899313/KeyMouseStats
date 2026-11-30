@@ -54,9 +54,45 @@ public static class Program
             }
         }
 
+        if (args.Length == 4 && string.Equals(args[0], "snapshot-day", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                StatsData data = Kms.Storage.Sqlite.SqliteStatsReader.Read(args[1]);
+                DateTime day = ParseDay(args[2]);
+                WriteDaySnapshot(args[3], day, data.History.GetValueOrDefault(day.ToString("yyyy-MM-dd", Inv)));
+                return 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
+
+        if (args.Length == 6 && string.Equals(args[0], "compare-day", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                DaySnapshot v3Start = ReadDaySnapshot(args[1]);
+                DaySnapshot v3End = ReadDaySnapshot(args[2]);
+                DaySnapshot v4Start = ReadDaySnapshot(args[3]);
+                DaySnapshot v4End = ReadDaySnapshot(args[4]);
+                string report = CompareDay(v3Start, v3End, v4Start, v4End);
+                File.WriteAllText(args[5], report, new UTF8Encoding(false));
+                Console.Write(report);
+                return report.Contains("status=PASS", StringComparison.Ordinal) ? 0 : 1;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
+
         if (args.Length != 3 || !string.Equals(args[0], "text", StringComparison.OrdinalIgnoreCase))
         {
-            Console.Error.WriteLine("用法: Kms.Oracle text <v13.txt> <out.dump> | Kms.Oracle save <v13.txt> <out.txt> | Kms.Oracle dbtext <kmstats.db> <out.dump> | Kms.Oracle migrate <sourceRoot> <dbRoot>");
+            Console.Error.WriteLine("用法: Kms.Oracle text <v13.txt> <out.dump> | Kms.Oracle save <v13.txt> <out.txt> | Kms.Oracle dbtext <kmstats.db> <out.dump> | Kms.Oracle snapshot-day <kmstats.db> <yyyy-MM-dd> <out.txt> | Kms.Oracle compare-day <v3-start> <v3-end> <v4-start> <v4-end> <out.txt> | Kms.Oracle migrate <sourceRoot> <dbRoot>");
             return 2;
         }
 
@@ -101,6 +137,197 @@ public static class Program
         sb.Append("setting.mouse_dpi=").Append(R(ParseDouble(Setting(data, "mouse_dpi", "0")))).Append('\n');
         sb.Append("setting.all_time_peak_apm=").Append(Setting(data, "all_time_peak_apm", "0")).Append('\n');
         return sb.ToString();
+    }
+
+    private static DateTime ParseDay(string text) =>
+        DateTime.ParseExact(text, "yyyy-MM-dd", Inv, DateTimeStyles.None).Date;
+
+    private static void WriteDaySnapshot(string path, DateTime day, DayRecord? record)
+    {
+        DayMetrics metrics = DayMetrics.From(record);
+        StringBuilder sb = new();
+        sb.Append("format=1\n");
+        sb.Append("day=").Append(day.ToString("yyyy-MM-dd", Inv)).Append('\n');
+        foreach ((string key, string value) in metrics.ToLines())
+        {
+            sb.Append(key).Append('=').Append(value).Append('\n');
+        }
+
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+    }
+
+    private static DaySnapshot ReadDaySnapshot(string path)
+    {
+        Dictionary<string, string> values = new(StringComparer.Ordinal);
+        foreach (string line in File.ReadLines(path, Encoding.UTF8))
+        {
+            int separator = line.IndexOf('=');
+            if (separator > 0)
+            {
+                values[line[..separator]] = line[(separator + 1)..];
+            }
+        }
+
+        if (!values.TryGetValue("day", out string? day) || string.IsNullOrWhiteSpace(day))
+        {
+            throw new InvalidDataException($"缺少 day: {path}");
+        }
+
+        return new DaySnapshot(day, DayMetrics.Parse(values));
+    }
+
+    private static string CompareDay(
+        DaySnapshot v3Start,
+        DaySnapshot v3End,
+        DaySnapshot v4Start,
+        DaySnapshot v4End)
+    {
+        if (v3Start.Day != v3End.Day || v4Start.Day != v4End.Day || v3Start.Day != v4Start.Day)
+        {
+            throw new InvalidDataException("四份快照的日期不一致");
+        }
+
+        DayMetrics v3 = v3End.Metrics - v3Start.Metrics;
+        DayMetrics v4 = v4End.Metrics - v4Start.Metrics;
+        bool countsEqual = v3.Keys == v4.Keys
+            && v3.Clicks == v4.Clicks
+            && v3.Left == v4.Left
+            && v3.Right == v4.Right
+            && v3.Middle == v4.Middle
+            && v3.XButtons == v4.XButtons
+            && v3.Wheel == v4.Wheel
+            && v3.HWheel == v4.HWheel;
+        double moveTolerance = Math.Max(1e-9, Math.Max(Math.Abs(v3.MovePx), Math.Abs(v4.MovePx)) * 0.001);
+        bool moveClose = Math.Abs(v3.MovePx - v4.MovePx) <= moveTolerance;
+        bool pass = countsEqual && moveClose;
+
+        StringBuilder sb = new();
+        sb.Append("status=").Append(pass ? "PASS" : "FAIL").Append('\n');
+        sb.Append("day=").Append(v3Start.Day).Append('\n');
+        sb.Append("tolerance.move_px=").Append(moveTolerance.ToString("R", Inv)).Append('\n');
+        AppendComparison(sb, "keys", v3.Keys, v4.Keys);
+        AppendComparison(sb, "clicks", v3.Clicks, v4.Clicks);
+        AppendComparison(sb, "left", v3.Left, v4.Left);
+        AppendComparison(sb, "right", v3.Right, v4.Right);
+        AppendComparison(sb, "middle", v3.Middle, v4.Middle);
+        AppendComparison(sb, "xbuttons", v3.XButtons, v4.XButtons);
+        AppendComparison(sb, "wheel", v3.Wheel, v4.Wheel);
+        AppendComparison(sb, "hwheel", v3.HWheel, v4.HWheel);
+        AppendComparison(sb, "move_px", v3.MovePx, v4.MovePx);
+        AppendComparison(sb, "move_m", v3.MoveMeters, v4.MoveMeters);
+        AppendComparison(sb, "active_seconds", v3.ActiveSeconds, v4.ActiveSeconds);
+        AppendComparison(sb, "hold_count", v3.HoldCount, v4.HoldCount);
+        AppendComparison(sb, "hold_ms", v3.HoldMs, v4.HoldMs);
+        return sb.ToString();
+    }
+
+    private static void AppendComparison(StringBuilder sb, string key, long v3, long v4)
+    {
+        sb.Append(key).Append(".v3=").Append(v3).Append('\n');
+        sb.Append(key).Append(".v4=").Append(v4).Append('\n');
+        sb.Append(key).Append(".delta=").Append(v4 - v3).Append('\n');
+    }
+
+    private static void AppendComparison(StringBuilder sb, string key, double v3, double v4)
+    {
+        sb.Append(key).Append(".v3=").Append(v3.ToString("R", Inv)).Append('\n');
+        sb.Append(key).Append(".v4=").Append(v4.ToString("R", Inv)).Append('\n');
+        sb.Append(key).Append(".delta=").Append((v4 - v3).ToString("R", Inv)).Append('\n');
+    }
+
+    private sealed record DaySnapshot(string Day, DayMetrics Metrics);
+
+    private readonly record struct DayMetrics(
+        long Keys,
+        long Clicks,
+        long Left,
+        long Right,
+        long Middle,
+        long XButtons,
+        long Wheel,
+        long HWheel,
+        double MovePx,
+        double MoveMeters,
+        double ActiveSeconds,
+        long HoldCount,
+        double HoldMs)
+    {
+        public static DayMetrics From(DayRecord? record) => record is null
+            ? new()
+            : new(
+                record.Keys,
+                record.Clicks,
+                record.Left,
+                record.Right,
+                record.Middle,
+                record.XButtons,
+                record.Wheel,
+                record.HWheel,
+                record.MovePx,
+                record.MoveMeters,
+                record.ActiveSeconds,
+                record.HoldCount,
+                record.HoldTotalMs);
+
+        public static DayMetrics Parse(IReadOnlyDictionary<string, string> values) => new(
+            Long(values, "keys"),
+            Long(values, "clicks"),
+            Long(values, "left"),
+            Long(values, "right"),
+            Long(values, "middle"),
+            Long(values, "xbuttons"),
+            Long(values, "wheel"),
+            Long(values, "hwheel"),
+            Double(values, "move_px"),
+            Double(values, "move_m"),
+            Double(values, "active_seconds"),
+            Long(values, "hold_count"),
+            Double(values, "hold_ms"));
+
+        public IEnumerable<(string Key, string Value)> ToLines()
+        {
+            yield return ("keys", Keys.ToString(Inv));
+            yield return ("clicks", Clicks.ToString(Inv));
+            yield return ("left", Left.ToString(Inv));
+            yield return ("right", Right.ToString(Inv));
+            yield return ("middle", Middle.ToString(Inv));
+            yield return ("xbuttons", XButtons.ToString(Inv));
+            yield return ("wheel", Wheel.ToString(Inv));
+            yield return ("hwheel", HWheel.ToString(Inv));
+            yield return ("move_px", MovePx.ToString("R", Inv));
+            yield return ("move_m", MoveMeters.ToString("R", Inv));
+            yield return ("active_seconds", ActiveSeconds.ToString("R", Inv));
+            yield return ("hold_count", HoldCount.ToString(Inv));
+            yield return ("hold_ms", HoldMs.ToString("R", Inv));
+        }
+
+        private static long Long(IReadOnlyDictionary<string, string> values, string key) =>
+            values.TryGetValue(key, out string? value)
+                && long.TryParse(value, NumberStyles.Integer, Inv, out long parsed)
+                ? parsed
+                : 0;
+
+        private static double Double(IReadOnlyDictionary<string, string> values, string key) =>
+            values.TryGetValue(key, out string? value)
+                && double.TryParse(value, NumberStyles.Float, Inv, out double parsed)
+                && double.IsFinite(parsed)
+                ? parsed
+                : 0;
+
+        public static DayMetrics operator -(DayMetrics left, DayMetrics right) => new(
+            left.Keys - right.Keys,
+            left.Clicks - right.Clicks,
+            left.Left - right.Left,
+            left.Right - right.Right,
+            left.Middle - right.Middle,
+            left.XButtons - right.XButtons,
+            left.Wheel - right.Wheel,
+            left.HWheel - right.HWheel,
+            left.MovePx - right.MovePx,
+            left.MoveMeters - right.MoveMeters,
+            left.ActiveSeconds - right.ActiveSeconds,
+            left.HoldCount - right.HoldCount,
+            left.HoldMs - right.HoldMs);
     }
 
     private static string Setting(StatsData data, string key, string fallback)

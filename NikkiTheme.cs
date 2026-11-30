@@ -93,6 +93,64 @@ namespace KeyMouseStats
             }
         }
     }
+    /// <summary>Copies an already baked device-pixel surface without consulting bitmap DPI metadata.</summary>
+    internal static class ThemePixelCopy
+    {
+        internal static void Draw(Graphics g, Bitmap bitmap, Point destination)
+        {
+            GraphicsState state = g.Save();
+            try
+            {
+                g.ResetTransform();
+                g.PageUnit = GraphicsUnit.Pixel;
+                g.PageScale = 1f;
+                Rectangle target = new Rectangle(destination, bitmap.Size);
+                RectangleF visible = RectangleF.Intersect(g.VisibleClipBounds, target);
+                if (visible.Width <= 0f || visible.Height <= 0f) return;
+                // Round outward so fractional clip edges cannot leave a one-pixel seam. The actual
+                // Graphics clip stays intact, including holes, rounded shapes and disjoint regions.
+                Rectangle copy = Rectangle.Intersect(target, Rectangle.FromLTRB(
+                    (int)Math.Floor(visible.Left), (int)Math.Floor(visible.Top),
+                    (int)Math.Ceiling(visible.Right), (int)Math.Ceiling(visible.Bottom)));
+                if (copy.Width <= 0 || copy.Height <= 0) return;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.None;
+                g.DrawImage(bitmap, copy, copy.X - target.X, copy.Y - target.Y,
+                    copy.Width, copy.Height, GraphicsUnit.Pixel);
+            }
+            finally { g.Restore(state); }
+        }
+
+        internal static void GetDestination(Graphics g, RectangleF bounds, out Rectangle destination,
+            out float scaleX, out bool axisAligned)
+        {
+            PointF[] corners = { bounds.Location, new PointF(bounds.Right, bounds.Top),
+                new PointF(bounds.Left, bounds.Bottom), new PointF(bounds.Right, bounds.Bottom) };
+            g.TransformPoints(CoordinateSpace.Device, CoordinateSpace.World, corners);
+            float xx = corners[1].X - corners[0].X, xy = corners[1].Y - corners[0].Y;
+            float yx = corners[2].X - corners[0].X, yy = corners[2].Y - corners[0].Y;
+            float width = (float)Math.Sqrt(xx * xx + xy * xy);
+            float height = (float)Math.Sqrt(yx * yx + yy * yy);
+            scaleX = bounds.Width > 0f ? width / bounds.Width : 1f;
+            axisAligned = xx > 0f && yy > 0f && Math.Abs(xy) < 0.001f && Math.Abs(yx) < 0.001f;
+            if (axisAligned)
+            {
+                // Match the established destination rounding exactly. Rounding X and width
+                // independently can shift the far edge by one pixel at fractional transforms.
+                destination = Rectangle.Round(RectangleF.FromLTRB(
+                    corners[0].X, corners[0].Y, corners[3].X, corners[3].Y));
+            }
+            else
+            {
+                float left = Math.Min(Math.Min(corners[0].X, corners[1].X), Math.Min(corners[2].X, corners[3].X));
+                float top = Math.Min(Math.Min(corners[0].Y, corners[1].Y), Math.Min(corners[2].Y, corners[3].Y));
+                float right = Math.Max(Math.Max(corners[0].X, corners[1].X), Math.Max(corners[2].X, corners[3].X));
+                float bottom = Math.Max(Math.Max(corners[0].Y, corners[1].Y), Math.Max(corners[2].Y, corners[3].Y));
+                destination = Rectangle.Round(RectangleF.FromLTRB(left, top, right, bottom));
+            }
+        }
+    }
+
     internal static class NikkiArt
     {
         public static bool Active { get { return Store.ThemeId == 5; } }
@@ -151,11 +209,11 @@ namespace KeyMouseStats
         internal static void DrawCached(Graphics g,Image image,Rectangle source,RectangleF bounds,float opacity,string name)
         {
             ResetScaledTheme();
-            PointF[] corners={new PointF(bounds.Left,bounds.Top),new PointF(bounds.Right,bounds.Bottom)};
-            using(Matrix matrix=g.Transform)matrix.TransformPoints(corners);
-            Rectangle destination=Rectangle.Round(RectangleF.FromLTRB(corners[0].X,corners[0].Y,corners[1].X,corners[1].Y));
+            if(bounds.Width<=0f||bounds.Height<=0f||!g.IsVisible(bounds))return;
+            Rectangle destination;float scaleX;bool axisAligned;
+            ThemePixelCopy.GetDestination(g,bounds,out destination,out scaleX,out axisAligned);
             if(destination.Width<=0||destination.Height<=0)return;
-            if((long)destination.Width*destination.Height*4>36*1024*1024 || (destination.Width<400||destination.Height<200)&&(long)destination.Width*destination.Height*4>4*1024*1024)
+            if(!axisAligned || (long)destination.Width*destination.Height*4>36*1024*1024 || (destination.Width<400||destination.Height<200)&&(long)destination.Width*destination.Height*4>4*1024*1024)
             {
                 using(ImageAttributes attributes=new ImageAttributes())
                 {ColorMatrix alpha=new ColorMatrix();alpha.Matrix33=opacity;attributes.SetColorMatrix(alpha);g.DrawImage(image,Rectangle.Round(bounds),source.X,source.Y,source.Width,source.Height,GraphicsUnit.Pixel,attributes);}
@@ -182,7 +240,7 @@ namespace KeyMouseStats
                 if(large){if(background!=null)background.Dispose();background=cached;backgroundKey=key;}
                 else {Cache[key]=cached;CacheOrder.Enqueue(key);_cacheBytes+=bytes;}CacheBuilds++;
             }
-            GraphicsState state=g.Save();g.ResetTransform();g.DrawImageUnscaled(cached,destination.Location);g.Restore(state);
+            ThemePixelCopy.Draw(g,cached,destination.Location);
         }
         public static void Star(Graphics g,float x,float y,float radius,Color color)
         {

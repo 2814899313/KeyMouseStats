@@ -26,6 +26,35 @@ public sealed class LiveCaptureTests
     }
 
     [Fact]
+    public void CountedInputEvents_AdvanceLiveStatsRevision()
+    {
+        (CountingInputSink sink, StatsData data) = NewSink();
+        long revision = StatsRevision.Value;
+
+        sink.KeyEx(0x41, 0x1E, 0, down: true, ticks: 0);
+        Assert.True(StatsRevision.Value > revision);
+        revision = StatsRevision.Value;
+
+        sink.MouseButton(1, true, 100, 50, TickPerMs);
+        Assert.True(StatsRevision.Value > revision);
+        revision = StatsRevision.Value;
+
+        sink.Wheel(horizontal: false, delta: 120, ticks: 2 * TickPerMs);
+        Assert.True(StatsRevision.Value > revision);
+        revision = StatsRevision.Value;
+
+        sink.Move(100, 100, 3 * TickPerMs);
+        sink.Move(120, 110, 4 * TickPerMs);
+        Assert.True(StatsRevision.Value > revision);
+
+        DayRecord day = data.History["2026-11-23"];
+        Assert.Equal(1, day.Keys);
+        Assert.Equal(1, day.Clicks);
+        Assert.Equal(1, day.Wheel);
+        Assert.True(day.MovePx > 0);
+    }
+
+    [Fact]
     public void KeyEx_DetectsCtrlACombo()
     {
         (CountingInputSink sink, StatsData data) = NewSink();
@@ -144,6 +173,7 @@ public sealed class LiveCaptureTests
         Assert.Equal(1, app.Clicks);
         Assert.True(app.HasKeyGroups);
         Assert.Equal(1, app.KeyGroups[0]);
+        Assert.Equal(1, day.AppInputGroups[@"C:\Apps\demo.exe"][0]);
     }
 
     private static (CountingInputSink Sink, StatsData Data) NewSink()

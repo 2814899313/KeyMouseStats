@@ -19,6 +19,42 @@ namespace Kms.Golden.Tests;
 [Collection("page-golden")]
 public sealed class WidgetVariantRenderTests
 {
+    [Fact]
+    public void RegisteredWidgets_HaveCompleteAndNormalizedVariantMetadata()
+    {
+        IReadOnlyList<WidgetDescriptor> descriptors = WidgetRegistry.Descriptors;
+        Assert.Equal(82, descriptors.Count);
+        Assert.Equal(descriptors.Count, descriptors.Select(static descriptor => descriptor.ModuleId)
+            .Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(108, descriptors.Sum(static descriptor => descriptor.Variants.Count));
+        Assert.Equal(17, descriptors.Count(static descriptor => descriptor.Variants.Count > 1));
+        Assert.Equal(
+            new[] { 10, 9, 9, 14, 8, 8, 9, 6, 9 },
+            Enum.GetValues<PageId>().Select(page => descriptors.Count(descriptor => descriptor.OwnerPage == page)));
+
+        foreach (WidgetDescriptor descriptor in descriptors)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(descriptor.Title), descriptor.ModuleId);
+            Assert.Contains(descriptor.DefaultVariantId, descriptor.SupportedVariants);
+            Assert.Equal(descriptor.SupportedVariants.Count, descriptor.Variants.Count);
+            Assert.Equal(descriptor.SupportedVariants.Count, descriptor.VariantRenderers.Count);
+
+            foreach (WidgetVariantDescriptor variant in descriptor.Variants)
+            {
+                Assert.Contains(variant.VariantId, descriptor.SupportedVariants);
+                Assert.True(variant.DisplayName.Any(static character => character is >= '\u4e00' and <= '\u9fff'),
+                    $"{descriptor.ModuleId}/{variant.VariantId} 缺少中文显示名");
+                Assert.True(variant.Description.Any(static character => character is >= '\u4e00' and <= '\u9fff'),
+                    $"{descriptor.ModuleId}/{variant.VariantId} 缺少中文说明");
+                Assert.Contains(variant.RecommendedMinSpan, descriptor.SupportedSpans);
+                Assert.Matches("^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", variant.VariantId);
+            }
+
+            Assert.Contains(descriptor.VariantRenderers,
+                renderer => string.Equals(renderer.VariantId, descriptor.DefaultVariantId, StringComparison.Ordinal));
+        }
+    }
+
     [Theory]
     [InlineData("overview", "overview.distribution_ring", "ring", 6, 3)]
     [InlineData("overview", "overview.distribution_ring", "bars", 6, 3)]
@@ -40,6 +76,18 @@ public sealed class WidgetVariantRenderTests
     [InlineData("keys", "keys.ranking_list", "keycaps", 8, 5)]
     [InlineData("apps", "apps.ranking_list", "list", 6, 2)]
     [InlineData("apps", "apps.ranking_list", "list", 3, 2)]
+    [InlineData("apps", "apps.ranking_list", "treemap", 8, 5)]
+    [InlineData("apps", "apps.ranking_list", "treemap", 3, 2)]
+    [InlineData("apps", "apps.ranking_list", "bubbles", 8, 5)]
+    [InlineData("apps", "apps.ranking_list", "bubbles", 3, 2)]
+    [InlineData("daily", "daily.app_list", "treemap", 5, 2)]
+    [InlineData("daily", "daily.app_list", "treemap", 5, 1)]
+    [InlineData("daily", "daily.app_list", "bubbles", 5, 2)]
+    [InlineData("daily", "daily.app_list", "bubbles", 5, 1)]
+    [InlineData("hourly", "hourly.distribution_chart", "matrix", 8, 3)]
+    [InlineData("hourly", "hourly.distribution_chart", "matrix", 3, 2)]
+    [InlineData("apps", "apps.key_composition", "matrix", 6, 3)]
+    [InlineData("apps", "apps.key_composition", "matrix", 4, 2)]
     [InlineData("apps", "apps.category_summary", "ring", 6, 2)]
     [InlineData("apps", "apps.category_summary", "bars", 3, 2)]
     [InlineData("hourly", "hourly.distribution_chart", "columns", 6, 2)]
@@ -117,8 +165,8 @@ public sealed class WidgetVariantRenderTests
                             $"{moduleId}/{variant}@{dpi} 的 {visual.GetType().Name} 超出栅格左上边界");
                         Assert.True(origin.Value.X + layoutable.Bounds.Width <= grid.Bounds.Width + 0.5,
                             $"{moduleId}/{variant}@{dpi} 的 {visual.GetType().Name} 横向超出栅格");
-                        Assert.True(origin.Value.Y + layoutable.Bounds.Height <= grid.Bounds.Height + 0.5,
-                            $"{moduleId}/{variant}@{dpi} 的 {visual.GetType().Name} 纵向超出栅格");
+                            Assert.True(origin.Value.Y + layoutable.Bounds.Height <= grid.Bounds.Height + 0.5,
+                                $"{moduleId}/{variant}@{dpi} 的 {visual.GetType().Name} 纵向超出栅格：origin={origin.Value} bounds={layoutable.Bounds} grid={grid.Bounds}");
                     }
                     Assert.True(page.Bounds.Height <= 730.5,
                         $"{moduleId}/{variant}@{dpi} 页面高度 {page.Bounds.Height:0.#} 超出视口");
@@ -188,7 +236,8 @@ public sealed class WidgetVariantRenderTests
         foreach (PageId page in pages)
         {
             WidgetDescriptor[] micros = WidgetRegistry.ForPage(page)
-                .Where(descriptor => descriptor.ModuleId.Contains(".kpi.", StringComparison.Ordinal))
+                .Where(descriptor => descriptor.OwnerPage == page
+                    && descriptor.ModuleId.Contains(".kpi.", StringComparison.Ordinal))
                 .Take(4)
                 .ToArray();
             Assert.NotEmpty(micros);
@@ -334,7 +383,7 @@ public sealed class WidgetVariantRenderTests
         DateTime day = data.History.Count == 0
             ? DateTime.Today
             : data.History.Values.Max(record => record.Date);
-        TimeScopeRange scope = TimeScopeRange.Create(TimeScope.ThisWeek, day);
+            TimeScopeRange scope = TimeScopeRange.Create(pageId == "daily" ? TimeScope.Today : TimeScope.ThisWeek, day);
         return pageId switch
         {
             "overview" => new OverviewPage(data, "总览", "今天与最近 7 天的整体节奏",

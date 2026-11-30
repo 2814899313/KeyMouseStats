@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Kms.App.Layout;
 using Kms.App.Pages;
 using Kms.Core.Apps;
+using Kms.Render.Theming;
 
 namespace Kms.App.Widgets;
 
@@ -43,6 +44,7 @@ public static class BentoPageBuilder
                     HeaderHint = placement.ModuleId
                 };
                 BentoCardFrame missing = BentoCardFrame.Create(missingDescriptor, missingView);
+                missing.ApplyTheme(context.WithStyle(placement.Style).CardTheme);
                 BentoGridPanel.SetCol(missing, placement.Col);
                 BentoGridPanel.SetRow(missing, placement.Row);
                 BentoGridPanel.SetColSpan(missing, placement.ColSpan);
@@ -62,18 +64,23 @@ public static class BentoPageBuilder
             string variant = WidgetRegistry.ResolveVariant(module.Descriptor, placement.VariantId);
             placement.VariantId = variant;
             WidgetContext placementContext = context
+                .WithStyle(placement.Style)
                 .WithVariant(variant)
                 .WithSpan(new WidgetSpan(placement.ColSpan, placement.RowSpan));
             WidgetView view = CreateView(module, placementContext);
             BentoCardFrame frame = BentoCardFrame.Create(module.Descriptor, view);
+            frame.ApplyTheme(placementContext.CardTheme);
             frame.SetCurrentVariant(variant);
-            if (editMode && module.Descriptor.SupportedVariants.Count > 1)
+            if (editMode && module.Descriptor.Variants.Count > 1)
             {
                 frame.ShowVariantSelector = true;
-                frame.AttachVariantSelector(module.Descriptor.SupportedVariants, variant, selected =>
+                frame.AttachVariantSelector(module.Descriptor.Variants, variant, selected =>
                 {
                     placement.VariantId = selected;
+                    if (built.TryGetValue(module.Descriptor.ModuleId, out BuiltWidget? old))
+                        context.Live?.Unregister(old.View.Content);
                     WidgetView updated = CreateView(module, context
+                        .WithStyle(placement.Style)
                         .WithVariant(selected)
                         .WithSpan(new WidgetSpan(placement.ColSpan, placement.RowSpan)));
                     frame.ApplyView(updated);
@@ -121,17 +128,23 @@ public static class BentoPageBuilder
         }
     };
 
-    private static WidgetView CreateView(IStatWidgetModule module, WidgetContext context)
+    internal static WidgetView CreateView(IStatWidgetModule module, WidgetContext context)
     {
+        using CardThemeScope themeScope = CardThemeScope.Enter(context.CardTheme);
         WidgetDescriptor descriptor = module.Descriptor;
         if (!descriptor.GlobalOnly
             && !context.AppFilter.IsAll()
             && !context.Capabilities.IsExact(descriptor.RequiredCapabilities))
         {
-            return DegradedView(descriptor, context);
+            WidgetView degraded = DegradedView(descriptor, context);
+            CardThemeScope.SetTheme(degraded.Content, context.CardTheme);
+            return degraded;
         }
 
-        return module.CreateView(context);
+        WidgetView view = WidgetRegistry.RenderVariant(descriptor, context);
+        CardThemeScope.SetTheme(view.Content, context.CardTheme);
+        if (view.HeaderTrailing is { } trailing) CardThemeScope.SetTheme(trailing, context.CardTheme);
+        return view;
     }
 
     private static WidgetView DegradedView(WidgetDescriptor descriptor, WidgetContext context)

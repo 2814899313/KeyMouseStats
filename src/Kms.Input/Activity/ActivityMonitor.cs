@@ -15,9 +15,9 @@ namespace Kms.Input.Activity;
 ///
 /// 完整接线方式与 v3 <c>ActivityMonitor.Tick</c> 相同：
 /// <list type="number">
-/// <item><see cref="ActivityAttribution.Prepare"/> 登记前台快照；</item>
-/// <item><see cref="Tick"/> 采样；</item>
-/// <item><see cref="ActivityAttribution.Finish"/> 推进快照并统计切换。</item>
+/// <item>设置 <see cref="Attribution"/>，自动连接活跃区间回调；</item>
+/// <item>调用 <see cref="Tick(int, WindowInfo)"/>，用同一壁钟登记快照并积分；</item>
+/// <item>采样后自动推进快照并统计切换。</item>
 /// </list>
 /// </summary>
 public sealed class ActivityMonitor
@@ -48,6 +48,7 @@ public sealed class ActivityMonitor
     private readonly Func<uint> _idleMilliseconds;
     private readonly Func<DateTime> _wallClock;
     private readonly Func<long> _monotonicMilliseconds;
+    private ActivityAttribution? _attribution;
 
     private bool _locked;
     private bool _disconnected;
@@ -74,10 +75,31 @@ public sealed class ActivityMonitor
     public ActivityTracker Tracker => _tracker;
 
     /// <summary>
-    /// 可选的应用归因器。设置后，锁屏 / 休眠 / 断开 / 输入不可读等通知会自动清空
+    /// 可选的应用归因器。设置后自动连接活跃区间；锁屏 / 休眠 / 断开 / 输入不可读等通知会清空
     /// 前后快照，避免把恢复后的第一段错误归给中断前的窗口。
     /// </summary>
-    public ActivityAttribution? Attribution { get; set; }
+    public ActivityAttribution? Attribution
+    {
+        get => _attribution;
+        set
+        {
+            if (ReferenceEquals(_attribution, value))
+            {
+                return;
+            }
+
+            if (_attribution is not null)
+            {
+                _tracker.OnActiveInterval -= _attribution.Interval;
+            }
+
+            _attribution = value;
+            if (_attribution is not null)
+            {
+                _tracker.OnActiveInterval += _attribution.Interval;
+            }
+        }
+    }
 
     /// <summary>最近一次 Tick / 通知后的状态文本（诊断用）。</summary>
     public string Status { get; private set; } = "等待采样";
@@ -91,7 +113,12 @@ public sealed class ActivityMonitor
     /// <summary>
     /// 采样一次。忙时不做任何积分；读取空闲状态失败时复位积分器并返回 false。
     /// </summary>
-    public bool Tick(int thresholdSeconds)
+    public bool Tick(int thresholdSeconds) => Sample(thresholdSeconds, null);
+
+    /// <summary>以同一时间戳完成前台快照、活跃积分与归因，避免独立读钟导致区间越界。</summary>
+    public bool Tick(int thresholdSeconds, WindowInfo snapshot) => Sample(thresholdSeconds, snapshot);
+
+    private bool Sample(int thresholdSeconds, WindowInfo? snapshot)
     {
         if (Busy)
         {
@@ -108,9 +135,29 @@ public sealed class ActivityMonitor
             return false;
         }
 
+        bool wasActive = IsActive;
         DateTime wall = _wallClock();
         long monotonic = _monotonicMilliseconds();
+        WindowInfo previousWindow = _attribution?.Current ?? WindowInfo.Empty;
+        bool foregroundChanged = snapshot.HasValue && previousWindow != snapshot.Value;
+        if (snapshot is { } window)
+        {
+            Attribution?.Prepare(wall, window);
+        }
+
         bool accepted = _tracker.Sample(wall, monotonic, idle, thresholdSeconds);
+        if (snapshot.HasValue)
+        {
+            Attribution?.Finish(wall, accepted, IsActive);
+        }
+
+        if (IsActive || wasActive != IsActive || foregroundChanged)
+        {
+            // Publish only after the tracker and attribution have both consumed
+            // the same sample. The counter is atomic and has no UI dependency.
+            StatsRevision.Bump();
+        }
+
         Status = IsActive ? "活跃" : "空闲";
         return accepted;
     }

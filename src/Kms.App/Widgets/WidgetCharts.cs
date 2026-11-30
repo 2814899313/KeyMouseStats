@@ -24,6 +24,7 @@ internal sealed class Treemap : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         Rect bounds = new(0, 0, Bounds.Width, Bounds.Height);
         if (bounds.Width <= 2 || bounds.Height <= 2)
@@ -54,7 +55,8 @@ internal sealed class Treemap : Control
 
             double share = total <= 0 ? 0 : item.Value / total;
             Color fill = PageKit.Alpha(item.Color, 0.18 + 0.28 * Math.Clamp(share * 3, 0, 1));
-            context.FillRectangle(PageKit.Brush(fill), rect, 6);
+            context.FillRectangle(PageKit.T.ChartFinish == ChartFinish.Inherit ? PageKit.Brush(fill)
+                : Kms.Render.Primitives.ChartInk.DataBrush(fill), rect, 6);
             context.DrawRectangle(null,
                 new Pen(PageKit.Brush(PageKit.Alpha(item.Color, 0.5)), 1),
                 rect, 6);
@@ -175,6 +177,7 @@ internal sealed class KeycapMatrix : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         Rect bounds = new(0, 0, Bounds.Width, Bounds.Height);
         if (bounds.Width <= 8 || bounds.Height <= 8)
@@ -215,7 +218,9 @@ internal sealed class KeycapMatrix : Control
             card,
             8);
         context.FillRectangle(
-            PageKit.Gradient(PageKit.Alpha(item.Color, 0.24), PageKit.Alpha(theme.Card, 0.92), 90),
+            theme.ChartFinish == ChartFinish.Inherit
+                ? PageKit.Gradient(PageKit.Alpha(item.Color, 0.24), PageKit.Alpha(theme.Card, 0.92), 90)
+                : Kms.Render.Primitives.ChartInk.DataBrush(PageKit.Alpha(item.Color, 0.24)),
             inner,
             7);
         context.DrawRectangle(

@@ -6,7 +6,6 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
-using Avalonia.Threading;
 using Kms.App.Apps;
 using Kms.App.Layout;
 using Kms.App.Theming;
@@ -22,7 +21,7 @@ namespace Kms.App.Pages;
 /// 总览：8 张紧凑 KPI、鼠标/键盘分布、区间 Top 10、洞察与 CSV 导出。
 /// 4.1.0 起由 BentoGridPanel + LayoutConfigService 声明式驱动，内容区零滚动。
 /// </summary>
-public sealed class OverviewPage : UserControl
+public sealed class OverviewPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.OverviewPageId;
 
@@ -30,17 +29,24 @@ public sealed class OverviewPage : UserControl
     private readonly InputService? _service;
     private readonly TimeScopeRange _scope;
     private readonly AppPageContext _appContext;
-    private readonly OverviewWidgetModel _model;
+    private OverviewWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
     private readonly TextBlock _clock = new();
     private readonly TextBlock _footer = new();
-    private readonly DispatcherTimer _timer;
     private readonly Grid _root;
     private readonly WidgetLiveBus _liveBus = new();
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    internal OverviewWidgetModel Model => _model;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public OverviewPage(
         StatsData data,
@@ -83,9 +89,6 @@ public sealed class OverviewPage : UserControl
         RefreshLiveValues();
 
         SizeChanged += (_, _) => ApplyDensity(Bounds.Height);
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _timer.Tick += (_, _) => RefreshLiveValues();
-        _timer.Start();
     }
 
     private WidgetContext CreateContext() => new()
@@ -270,10 +273,27 @@ public sealed class OverviewPage : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        _timer.Stop();
         _liveBus.Clear();
         base.OnDetachedFromVisualTree(e);
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        _model = new OverviewWidgetModel(_data, _scope, _service, _appContext);
+        _models.Clear();
+        _editor.RefreshLive();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        RefreshLiveValues();
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 
     private void RefreshLiveValues()
     {

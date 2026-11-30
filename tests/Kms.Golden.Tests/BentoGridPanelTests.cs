@@ -1,4 +1,7 @@
 using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Threading;
 using Kms.App.Widgets;
 
 namespace Kms.Golden.Tests;
@@ -6,6 +9,47 @@ namespace Kms.Golden.Tests;
 [Collection("page-golden")]
 public sealed class BentoGridPanelTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(2)]
+    public void PixelRoundedCells_StayWithinViewportAtEveryDpi(double scale)
+    {
+        GoldenHarness.EnsureAvalonia();
+        BentoGridPanel grid = new();
+        for (int row = 0; row < 6; row++)
+        {
+            for (int col = 0; col < 12; col++)
+            {
+                Border card = new();
+                BentoGridPanel.SetCol(card, col);
+                BentoGridPanel.SetRow(card, row);
+                grid.Children.Add(card);
+            }
+        }
+
+        Window window = new() { Width = 888, Height = 619, Content = grid, WindowDecorations = WindowDecorations.None };
+        try
+        {
+            window.SetRenderScaling(scale);
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            foreach (Control card in grid.Children)
+            {
+                Assert.True(card.Bounds.Right <= grid.Bounds.Width + 1e-6, $"{scale}: {card.Bounds}");
+                Assert.True(card.Bounds.Bottom <= grid.Bounds.Height + 1e-6, $"{scale}: {card.Bounds}");
+                Assert.Equal(Math.Round(card.Bounds.X * scale), card.Bounds.X * scale, 5);
+                Assert.Equal(Math.Round(card.Bounds.Y * scale), card.Bounds.Y * scale, 5);
+            }
+        }
+        finally
+        {
+            window.Content = null;
+            window.Close();
+        }
+    }
+
     [Fact]
     public void WidgetSpan_ParsesGridNotation()
     {

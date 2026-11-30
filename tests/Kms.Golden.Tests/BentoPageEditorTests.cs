@@ -64,7 +64,7 @@ public sealed class BentoPageEditorTests
         Assert.All(catalog, descriptor =>
             Assert.True(descriptor.IsAvailableOn(PageId.Overview), descriptor.ModuleId));
         Assert.DoesNotContain(catalog, descriptor => descriptor.ModuleId == "trends.kpi.total");
-        Assert.DoesNotContain(catalog, descriptor => descriptor.ModuleId == "chars.kpi.total");
+        Assert.Contains(catalog, descriptor => descriptor.ModuleId == "chars.kpi.total");
         Assert.Contains(catalog, descriptor => descriptor.ModuleId == "hardware.peripheral_wear");
         Assert.False(editor.TryAddModule("trends.kpi.total"));
     }
@@ -138,7 +138,7 @@ public sealed class BentoPageEditorTests
         BentoPageEditor editor = CreateEditor(temporary.Service);
         editor.EnterEditMode();
         LayoutScenario geek = LayoutScenarios.ForPage(LayoutPresets.OverviewPageId)
-            .Single(scenario => scenario.Id == "overview.geek");
+            .Single(scenario => scenario.Id == DefaultLayouts.Telemetry);
 
         Assert.True(editor.ApplyScenario(geek));
         Assert.False(LayoutValidation.HasOverlap(editor.WorkingPlacements));
@@ -167,7 +167,7 @@ public sealed class BentoPageEditorTests
             Dispatcher.UIThread.RunJobs();
             editor.EnterEditMode();
             LayoutScenario geek = LayoutScenarios.ForPage(LayoutPresets.OverviewPageId)
-                .Single(scenario => scenario.Id == "overview.geek");
+                .Single(scenario => scenario.Id == DefaultLayouts.Telemetry);
             Assert.True(editor.ApplyScenario(geek));
             Dispatcher.UIThread.RunJobs();
 
@@ -365,6 +365,113 @@ public sealed class BentoPageEditorTests
             window.Content = null;
             window.Close();
         }
+    }
+
+    [Fact]
+    public async Task ApplyAllPages_CanCancelThenSaveAsOneBatch()
+    {
+        GoldenHarness.EnsureAvalonia();
+        using TemporaryLayouts temporary = new();
+        BentoPageEditor editor = CreateEditor(temporary.Service);
+        LayoutScenario creator = LayoutScenarios.ForPage(PageIds.Overview).Single(s => s.Id == DefaultLayouts.Creator);
+        editor.EnterEditMode();
+        Assert.True(editor.ApplyScenario(creator, allPages: true));
+        Assert.False(File.Exists(temporary.Service.LayoutPath));
+        editor.CancelEdit();
+        Assert.False(File.Exists(temporary.Service.LayoutPath));
+        Assert.Equal(LayoutPresets.CreateOverview().Placements.Select(p => p.ModuleId),
+            editor.WorkingPlacements.Select(p => p.ModuleId));
+
+        editor.EnterEditMode();
+        Assert.True(editor.ApplyScenario(creator, allPages: true));
+        Assert.True(editor.TryRemoveModule("chars.kpi.avg_len"));
+        await editor.SaveAsync();
+        Assert.False(editor.IsEditMode);
+        LayoutConfigService reloaded = new(Path.GetDirectoryName(temporary.Service.LayoutPath)!);
+        foreach (string page in DefaultLayouts.Pages)
+        {
+            PageLayoutConfig saved = reloaded.GetPageLayout(page);
+            if (page == PageIds.Overview)
+            {
+                Assert.DoesNotContain(saved.Placements, p => p.ModuleId == "chars.kpi.avg_len");
+                Assert.Equal(editor.WorkingPlacements.Select(p => p.ModuleId), saved.Placements.Select(p => p.ModuleId));
+            }
+            else
+            {
+                Assert.Equal(DefaultLayouts.Create(DefaultLayouts.Creator, page).Placements.Select(p => p.ModuleId),
+                    saved.Placements.Select(p => p.ModuleId));
+            }
+        }
+    }
+
+    [Fact]
+    public void PresetSelector_ShowsSixNamesDescriptionsBadgesAndBothScopes()
+    {
+        GoldenHarness.EnsureAvalonia();
+        using TemporaryLayouts temporary = new();
+        BentoPageEditor editor = CreateEditor(temporary.Service);
+        Window window = new() { Width = 928, Height = 730, Content = editor, WindowDecorations = WindowDecorations.None };
+        try
+        {
+            window.Show();
+            editor.EnterEditMode();
+            Dispatcher.UIThread.RunJobs();
+            Button preset = editor.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "套用预设  ▾");
+            var flyout = Assert.IsType<Avalonia.Controls.Flyout>(preset.Flyout);
+            flyout.ShowAt(preset);
+            Dispatcher.UIThread.RunJobs();
+            Border panel = Assert.IsType<Border>(flyout.Content);
+            string?[] texts = panel.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+            foreach (LayoutStyle style in LayoutScenarios.Styles)
+            {
+                Assert.Contains(style.Name, texts);
+                Assert.Contains(style.Description, texts);
+                Assert.Contains(style.Badge, texts);
+            }
+
+            Assert.True(panel.Bounds.Width <= 350.5 && panel.Bounds.Height < window.Bounds.Height);
+            RadioButton all = panel.GetVisualDescendants().OfType<RadioButton>()
+                .Single(r => r.Content as string == "一键套用到全部页面");
+            Assert.Contains(panel.GetVisualDescendants().OfType<RadioButton>(), r => r.Content as string == "套用到当前页");
+            all.IsChecked = true;
+            Button compact = panel.GetVisualDescendants().OfType<Button>().Single(b => b.Content is StackPanel stack
+                && stack.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "紧凑小窗"));
+            compact.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.Contains(editor.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "保存全部 9 页");
+            Assert.False(File.Exists(temporary.Service.LayoutPath));
+            editor.CancelEdit();
+            Assert.Contains(editor.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "保存布局");
+        }
+        finally
+        {
+            window.Content = null;
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public async Task ApplyCurrentPage_DoesNotReplaceOtherPageLayoutsOrLeakPendingBatch()
+    {
+        GoldenHarness.EnsureAvalonia();
+        using TemporaryLayouts temporary = new();
+        BentoPageEditor editor = CreateEditor(temporary.Service);
+        LayoutScenario gallery = LayoutScenarios.ForPage(PageIds.Overview).Single(s => s.Id == DefaultLayouts.Gallery);
+        LayoutScenario compact = LayoutScenarios.ForPage(PageIds.Overview).Single(s => s.Id == DefaultLayouts.Compact);
+        editor.EnterEditMode();
+        Assert.True(editor.ApplyScenario(gallery, allPages: true));
+        Assert.True(editor.ApplyScenario(compact));
+        await editor.SaveAsync();
+        Assert.Equal(DefaultLayouts.Create(DefaultLayouts.Compact, PageIds.Overview).Placements.Select(p => p.ModuleId),
+            temporary.Service.GetPageLayout(PageIds.Overview).Placements.Select(p => p.ModuleId));
+        Assert.Equal(LayoutPresets.CreateApps().Placements.Select(p => p.ModuleId),
+            temporary.Service.GetPageLayout(PageIds.Apps).Placements.Select(p => p.ModuleId));
+        editor.EnterEditMode();
+        Assert.False(editor.ApplyScenario(LayoutScenarios.ForPage(PageIds.Apps)[0]));
+        Assert.True(editor.ApplyScenario(gallery, allPages: true));
+        editor.RestoreDefault();
+        await editor.SaveAsync();
+        Assert.Equal(LayoutPresets.CreateApps().Placements.Select(p => p.ModuleId),
+            temporary.Service.GetPageLayout(PageIds.Apps).Placements.Select(p => p.ModuleId));
     }
 
     private static BentoPageEditor CreateEditor(LayoutConfigService layouts)

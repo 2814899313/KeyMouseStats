@@ -129,6 +129,7 @@ public sealed class AppProfileRepository : IDisposable
         List<AppWindowUsage> windows = [];
         HashSet<string> memoryKeys = new(StringComparer.Ordinal);
         List<AppHourlyBucket> hours = [];
+        List<AppDatedHourlyBucket> datedHours = [];
         List<AppKeyCount> keys = [];
         List<AppHeatCell> heat = [];
         List<ActiveSession> sessions = [];
@@ -203,7 +204,7 @@ public sealed class AppProfileRepository : IDisposable
 
                 if (hasV2 && (query.Scope.IsAll || scopeUids.Count > 0))
                 {
-                    (hours, hasHourRows) = ReadHours(
+                    (hours, datedHours, hasHourRows) = ReadHours(
                         connection, startDay, endDay, scopeUids, query.Scope.IsAll, cancellationToken);
                     (keys, hasKeyRows) = ReadKeys(
                         connection, startDay, endDay, scopeUids, query.Scope.IsAll, cancellationToken);
@@ -294,6 +295,7 @@ public sealed class AppProfileRepository : IDisposable
             Capabilities = capabilities,
             Totals = totals,
             Hours = hours,
+            DatedHours = datedHours,
             Keys = keys,
             Heat = heat,
             Sessions = sessions,
@@ -477,7 +479,7 @@ public sealed class AppProfileRepository : IDisposable
         return [.. result];
     }
 
-    private static (List<AppHourlyBucket> Hours, bool HasRows) ReadHours(
+    private static (List<AppHourlyBucket> Hours, List<AppDatedHourlyBucket> DatedHours, bool HasRows) ReadHours(
         SqliteConnection connection,
         string startDay,
         string endDay,
@@ -486,16 +488,17 @@ public sealed class AppProfileRepository : IDisposable
         CancellationToken cancellationToken)
     {
         List<AppHourlyBucket> result = new(new AppHourlyBucket[24]);
+        List<AppDatedHourlyBucket> dated = [];
         using SqliteCommand command = connection.CreateCommand();
         StringBuilder sql = new(
             "SELECT hour, IFNULL(SUM(keys),0), IFNULL(SUM(clicks),0), " +
-            "IFNULL(SUM(active_seconds),0) FROM daily_app_hour_agg " +
+            "IFNULL(SUM(active_seconds),0), day FROM daily_app_hour_agg " +
             "WHERE day BETWEEN $start AND $end");
         command.Parameters.AddWithValue("$start", startDay);
         command.Parameters.AddWithValue("$end", endDay);
         int index = 0;
         AppendUidClause(sql, command, "app_uid", uids, all, ref index);
-        sql.Append(" GROUP BY hour ORDER BY hour;");
+        sql.Append(" GROUP BY day, hour ORDER BY day, hour;");
         command.CommandText = sql.ToString();
         bool hasRows = false;
         using SqliteDataReader reader = command.ExecuteReader();
@@ -509,13 +512,18 @@ public sealed class AppProfileRepository : IDisposable
             }
 
             hasRows = true;
-            result[hour] = new AppHourlyBucket(
-                reader.GetInt64(1),
-                reader.GetInt64(2),
-                reader.GetDouble(3));
+            AppHourlyBucket previous = result[hour];
+            long keys = reader.GetInt64(1);
+            long clicks = reader.GetInt64(2);
+            double seconds = reader.GetDouble(3);
+            result[hour] = new AppHourlyBucket(previous.Keys + keys, previous.Clicks + clicks,
+                previous.ActiveSeconds + seconds);
+            dated.Add(new AppDatedHourlyBucket(
+                DateTime.ParseExact(reader.GetString(4), "yyyy-MM-dd", CultureInfo.InvariantCulture),
+                hour, keys, clicks, seconds));
         }
 
-        return (result, hasRows);
+        return (result, dated, hasRows);
     }
 
     private static (List<AppKeyCount> Keys, bool HasRows) ReadKeys(

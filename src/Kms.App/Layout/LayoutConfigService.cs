@@ -13,18 +13,8 @@ public sealed class LayoutConfigService
     private static readonly Lazy<LayoutConfigService> DefaultLazy =
         new(static () => new LayoutConfigService(DataPaths.V4Root));
 
-    private static readonly Dictionary<string, PageLayoutConfig> Presets = new(StringComparer.Ordinal)
-    {
-        [LayoutPresets.OverviewPageId] = LayoutPresets.CreateOverview(),
-        [LayoutPresets.AppsPageId] = LayoutPresets.CreateApps(),
-        [LayoutPresets.TrendsPageId] = LayoutPresets.CreateTrends(),
-        [LayoutPresets.HourlyPageId] = LayoutPresets.CreateHourly(),
-        [LayoutPresets.KeysPageId] = LayoutPresets.CreateKeys(),
-        [LayoutPresets.InsightsPageId] = LayoutPresets.CreateInsights(),
-        [LayoutPresets.CharsPageId] = LayoutPresets.CreateChars(),
-        [LayoutPresets.DailyPageId] = LayoutPresets.CreateDaily(),
-        [LayoutPresets.HeatmapPageId] = LayoutPresets.CreateHeatmap()
-    };
+    private static readonly Dictionary<string, PageLayoutConfig> Presets =
+        DefaultLayouts.CreateAll(DefaultLayouts.Standard).ToDictionary(static page => page.PageId, StringComparer.Ordinal);
 
     private readonly object _gate = new();
     private readonly string _root;
@@ -85,7 +75,7 @@ public sealed class LayoutConfigService
     /// 保存页面布局。写入前做完整校验（模块存在、尺寸/变体受支持、12×6 内不重叠），
     /// 通过临时文件原子替换，避免半截 JSON。
     /// </summary>
-    public async Task SavePageLayoutAsync(
+    public Task SavePageLayoutAsync(
         string pageId,
         IReadOnlyList<WidgetPlacement> placements,
         CancellationToken cancellationToken = default)
@@ -93,14 +83,35 @@ public sealed class LayoutConfigService
         ArgumentException.ThrowIfNullOrWhiteSpace(pageId);
         ArgumentNullException.ThrowIfNull(placements);
 
-        PageLayoutConfig candidate = new()
+        return SavePageLayoutsAsync([new PageLayoutConfig
         {
             PageId = pageId,
             Placements = placements.Select(static placement => placement.Clone()).ToList()
-        };
-        if (!LayoutValidation.TryNormalize(candidate, out PageLayoutConfig normalized, out string? error))
+        }], cancellationToken);
+    }
+
+    /// <summary>先验证整批页面，再通过一次原子替换保存；任一页失败都不修改磁盘与内存。</summary>
+    public async Task SavePageLayoutsAsync(
+        IReadOnlyList<PageLayoutConfig> pages,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pages);
+        ArgumentOutOfRangeException.ThrowIfZero(pages.Count);
+        List<PageLayoutConfig> normalizedPages = new(pages.Count);
+        HashSet<string> pageIds = new(StringComparer.Ordinal);
+        foreach (PageLayoutConfig candidate in pages)
         {
-            throw new ArgumentException(error ?? "布局不合法。", nameof(placements));
+            if (!LayoutValidation.TryNormalize(candidate, out PageLayoutConfig normalized, out string? error))
+            {
+                throw new ArgumentException(error ?? "布局不合法。", nameof(pages));
+            }
+
+            if (!pageIds.Add(normalized.PageId))
+            {
+                throw new ArgumentException($"页面重复：{normalized.PageId}。", nameof(pages));
+            }
+
+            normalizedPages.Add(normalized);
         }
 
         LayoutDocument snapshot;
@@ -108,8 +119,8 @@ public sealed class LayoutConfigService
         {
             LayoutDocument current = EnsureLoaded();
             snapshot = current.Clone();
-            snapshot.Pages.RemoveAll(page => string.Equals(page.PageId, pageId, StringComparison.Ordinal));
-            snapshot.Pages.Add(normalized);
+            snapshot.Pages.RemoveAll(page => pageIds.Contains(page.PageId));
+            snapshot.Pages.AddRange(normalizedPages);
         }
 
         await PersistAsync(snapshot, cancellationToken).ConfigureAwait(false);

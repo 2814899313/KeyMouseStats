@@ -12,20 +12,26 @@ namespace Kms.App.Pages;
 /// 洞察心流：全局范围内汇总心流与专注段；24 小时时光机明确取范围内最近活跃日。
 /// 4.1.0 起由 BentoGridPanel + LayoutConfigService 声明式驱动。
 /// </summary>
-public sealed class InsightsPage : UserControl
+public sealed class InsightsPage : UserControl, ILivePage
 {
     public const string PageId = LayoutPresets.InsightsPageId;
 
     private readonly StatsData _data;
     private readonly TimeScopeRange _scope;
     private readonly AppPageContext _appContext;
-    private readonly InsightsWidgetModel _model;
+    private InsightsWidgetModel _model;
     private readonly LayoutConfigService _layouts;
     private readonly Dictionary<string, WidgetPageModel> _models = new(StringComparer.Ordinal);
     private readonly BentoPageEditor _editor;
     private readonly Grid _root;
     private bool _compact;
     private bool _tall;
+
+    public long LastRenderedRevision => _model.LastRenderedRevision;
+
+    public bool ContainsLiveToday => _scope.Contains(DateTime.Today);
+
+    public int LiveRefreshCount { get; private set; }
 
     public InsightsPage(
         StatsData data,
@@ -95,4 +101,21 @@ public sealed class InsightsPage : UserControl
         _root.RowSpacing = compact ? 5 : tall ? 14 : 10;
         _editor.Spacing = compact ? 6 : tall ? 14 : 12;
     }
+
+    public bool RefreshLive(long revision)
+    {
+        if (revision <= _model.LastRenderedRevision)
+        {
+            return false;
+        }
+
+        _model = new InsightsWidgetModel(_data, _scope, _appContext);
+        _models.Clear();
+        _editor.RefreshLive();
+        _model.MarkRendered(revision);
+        LiveRefreshCount++;
+        return true;
+    }
+
+    public void MarkRendered(long revision) => _model.MarkRendered(revision);
 }

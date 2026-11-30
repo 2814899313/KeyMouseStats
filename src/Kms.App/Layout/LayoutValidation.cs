@@ -70,6 +70,13 @@ public static class LayoutValidation
 
             string variant = WidgetRegistry.ResolveVariant(descriptor, placement.VariantId);
 
+            Kms.Render.Tokens.WidgetStyleOverride? style = null;
+            if (placement.Style is not null && !placement.Style.TryNormalize(out style))
+            {
+                error = $"模块 {placement.ModuleId} 的样式或 Hex 强调色不合法。";
+                return false;
+            }
+
             int colSpan = span.Columns;
             int rowSpan = span.Rows;
             if (placement.Col < 0
@@ -102,7 +109,8 @@ public static class LayoutValidation
                 Col = placement.Col,
                 Row = placement.Row,
                 ColSpan = colSpan,
-                RowSpan = rowSpan
+                RowSpan = rowSpan,
+                Style = style
             });
         }
 

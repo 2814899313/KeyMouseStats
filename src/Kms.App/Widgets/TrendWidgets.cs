@@ -15,6 +15,8 @@ namespace Kms.App.Widgets;
 
 internal sealed class TrendsWidgetModel : WidgetPageModel
 {
+    private readonly Dictionary<int, TrendMetricProjection> _projections = [];
+
     public TrendsWidgetModel(
         StatsData data,
         TimeScopeRange scope,
@@ -42,22 +44,57 @@ internal sealed class TrendsWidgetModel : WidgetPageModel
         ? ["击键", "点击", "活跃分钟"]
         : ["击键", "点击", "滚轮", "APM"];
 
+    public TrendMetricProjection Projection(int metric)
+    {
+        if (!_projections.TryGetValue(metric, out TrendMetricProjection? projection))
+        {
+            projection = BuildProjection(metric);
+            _projections[metric] = projection;
+        }
+
+        return projection;
+    }
+
     public (double[] Values, string[] Labels, DateTime[] Stamps) RangeValues(int metric)
     {
+        TrendMetricProjection projection = Projection(metric);
+        return (projection.Values, projection.Labels, projection.Stamps);
+    }
+
+    public double PreviousTotal(int metric) => Projection(metric).PreviousTotal;
+
+    private TrendMetricProjection BuildProjection(int metric)
+    {
         DateTime now = DateTime.Now;
+        double[] values;
+        string[] labels;
+        DateTime[] stamps;
         if (Hourly)
         {
             bool actualToday = Scope.End == now.Date;
-            double[] values = new double[24];
-            string[] labels = new string[24];
-            DateTime[] stamps = new DateTime[24];
+            values = new double[24];
+            labels = new string[24];
+            stamps = new DateTime[24];
             DayRecord? day = ScopeDay();
             IReadOnlyList<AppHourlyBucket>? profileHours = AppContext.Profile?.Hours;
             for (int hour = 0; hour < 24; hour++)
             {
                 stamps[hour] = Scope.Start.AddHours(hour);
                 labels[hour] = hour.ToString("00", CultureInfo.InvariantCulture);
-                if (actualToday && hour > now.Hour)
+                bool hasRecordedValue = profileHours is { Count: > 0 } && hour < profileHours.Count
+                    ? metric switch
+                    {
+                        1 => profileHours[hour].Clicks > 0,
+                        2 => profileHours[hour].ActiveSeconds > 0,
+                        _ => profileHours[hour].Keys > 0
+                    }
+                    : day is not null && metric switch
+                    {
+                        1 => day.HourClicks[hour] > 0,
+                        2 => day.ActiveHours[hour] > 0,
+                        _ => day.HourKeys[hour] > 0
+                    };
+                if (actualToday && hour > now.Hour && !hasRecordedValue)
                 {
                     values[hour] = double.NaN;
                     continue;
@@ -80,35 +117,68 @@ internal sealed class TrendsWidgetModel : WidgetPageModel
                         };
             }
 
-            return (values, labels, stamps);
         }
-
-        int count = Scope.Days;
-        double[] daily = new double[count];
-        string[] dayLabels = new string[count];
-        DateTime[] days = new DateTime[count];
-        for (int i = 0; i < count; i++)
+        else
         {
-            DateTime date = Scope.Start.AddDays(i);
-            days[i] = date;
-            dayLabels[i] = date.ToString("MM/dd", CultureInfo.InvariantCulture);
-            string key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (Data.History.TryGetValue(key, out DayRecord? day))
+            int count = Scope.Days;
+            values = new double[count];
+            labels = new string[count];
+            stamps = new DateTime[count];
+            for (int i = 0; i < count; i++)
             {
-                daily[i] = metric switch
+                DateTime date = Scope.Start.AddDays(i);
+                stamps[i] = date;
+                labels[i] = date.ToString("MM/dd", CultureInfo.InvariantCulture);
+                string key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (Data.History.TryGetValue(key, out DayRecord? day))
                 {
-                    1 => day.Clicks,
-                    2 => day.Wheel,
-                    3 => day.PeakApm,
-                    _ => day.Keys
-                };
+                    values[i] = metric switch
+                    {
+                        1 => day.Clicks,
+                        2 => day.Wheel,
+                        3 => day.PeakApm,
+                        _ => day.Keys
+                    };
+                }
             }
         }
 
-        return (daily, dayLabels, days);
+        double[] finite = values.Where(double.IsFinite).ToArray();
+        double total = finite.Sum();
+        double previous = CalculatePreviousTotal(metric);
+        double maximum = finite.Length == 0 ? 0 : finite.Max();
+        int peakIndex = Array.IndexOf(values, maximum);
+        int positivePeakIndex = -1;
+        double positivePeak = 0;
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (double.IsFinite(values[i]) && values[i] > positivePeak)
+            {
+                positivePeak = values[i];
+                positivePeakIndex = i;
+            }
+        }
+
+        int elapsed = Hourly && Scope.End == DateTime.Today
+            ? Math.Min(24, DateTime.Now.Hour + 1)
+            : 24;
+        return new TrendMetricProjection(
+            values,
+            labels,
+            stamps,
+            total,
+            finite.Length == 0 ? 0 : total / finite.Length,
+            maximum,
+            peakIndex,
+            positivePeakIndex,
+            previous,
+            previous > 0 ? (total - previous) * 100.0 / previous : double.NaN,
+            values.Count(value => double.IsFinite(value) && value > 0),
+            finite.Length,
+            elapsed);
     }
 
-    public double PreviousTotal(int metric)
+    private double CalculatePreviousTotal(int metric)
     {
         if (Hourly)
         {
@@ -199,6 +269,22 @@ internal sealed class TrendsWidgetModel : WidgetPageModel
     };
 }
 
+/// <summary>趋势页各变体共享的强类型统计投影；序列与摘要只计算一次。</summary>
+internal sealed record TrendMetricProjection(
+    double[] Values,
+    string[] Labels,
+    DateTime[] Stamps,
+    double Total,
+    double Average,
+    double Maximum,
+    int PeakIndex,
+    int PositivePeakIndex,
+    double PreviousTotal,
+    double GrowthPercent,
+    int ActiveCount,
+    int SampleCount,
+    int ElapsedCount);
+
 internal static class TrendWidgets
 {
     private static TrendsWidgetModel Resolve(WidgetContext context) =>
@@ -210,11 +296,10 @@ internal static class TrendWidgets
     public static WidgetView CreateKpiTotal(WidgetContext context)
     {
         TrendsWidgetModel model = Resolve(context);
-        (double[] values, _, _) = model.RangeValues(0);
-        double total = values.Where(double.IsFinite).Sum();
+        TrendMetricProjection projection = model.Projection(0);
         return MicroKpi.Card(
             model.Hourly ? "今日总量" : "周期总量",
-            PageKit.FormatCount((long)total),
+            PageKit.FormatCount((long)projection.Total),
             model.Hourly ? "今日累计击键" : $"{model.Scope.Days} 天累计击键",
             PageKit.T.Accent);
     }
@@ -222,31 +307,19 @@ internal static class TrendWidgets
     public static WidgetView CreateKpiDailyAverage(WidgetContext context)
     {
         TrendsWidgetModel model = Resolve(context);
-        (double[] values, _, _) = model.RangeValues(0);
-        double[] finite = values.Where(double.IsFinite).ToArray();
-        double average = finite.Length == 0 ? 0 : finite.Average();
+        TrendMetricProjection projection = model.Projection(0);
         return MicroKpi.Card(
             model.Hourly ? "小时均值" : "日均均值",
-            PageKit.FormatCount((long)average),
-            model.Hourly ? "按已完成小时平均" : $"按 {finite.Length} 个有记录日平均",
+            PageKit.FormatCount((long)projection.Average),
+            model.Hourly ? "按已完成小时平均" : $"按 {projection.SampleCount} 个有记录日平均",
             PageKit.T.Green);
     }
 
     public static WidgetView CreateKpiPeakDay(WidgetContext context)
     {
         TrendsWidgetModel model = Resolve(context);
-        (double[] values, _, DateTime[] stamps) = model.RangeValues(0);
-        int index = -1;
-        double peak = 0;
-        for (int i = 0; i < values.Length; i++)
-        {
-            if (double.IsFinite(values[i]) && values[i] > peak)
-            {
-                peak = values[i];
-                index = i;
-            }
-        }
-
+        TrendMetricProjection projection = model.Projection(0);
+        int index = projection.PositivePeakIndex;
         if (index < 0)
         {
             return MicroKpi.Card(model.Hourly ? "峰值时刻" : "峰值日", "--", "暂无记录", PageKit.T.Orange);
@@ -254,58 +327,47 @@ internal static class TrendWidgets
 
         string value = model.Hourly
             ? $"{index:00}:00"
-            : stamps[index].ToString("MM-dd", CultureInfo.InvariantCulture);
+            : projection.Stamps[index].ToString("MM-dd", CultureInfo.InvariantCulture);
         return MicroKpi.Card(
             model.Hourly ? "峰值时刻" : "峰值日",
             value,
-            $"{PageKit.FormatCount((long)peak)} 击键",
+            $"{PageKit.FormatCount((long)projection.Values[index])} 击键",
             PageKit.T.Orange);
     }
 
     public static WidgetView CreateKpiGrowth(WidgetContext context)
     {
         TrendsWidgetModel model = Resolve(context);
-        (double[] values, _, _) = model.RangeValues(0);
-        double total = values.Where(double.IsFinite).Sum();
-        double previous = model.PreviousTotal(0);
-        double delta = previous > 0 ? (total - previous) * 100.0 / previous : double.NaN;
+        TrendMetricProjection projection = model.Projection(0);
+        double delta = projection.GrowthPercent;
         string value = double.IsNaN(delta)
             ? "--"
             : (delta >= 0 ? "+" : "") + delta.ToString("0.#", CultureInfo.InvariantCulture) + "%";
         return MicroKpi.Card(
             model.Hourly ? "较昨日同期" : "较上期",
             value,
-            previous > 0 ? $"上期 {PageKit.FormatCount((long)previous)}" : "暂无可比基线",
+            projection.PreviousTotal > 0 ? $"上期 {PageKit.FormatCount((long)projection.PreviousTotal)}" : "暂无可比基线",
             double.IsNaN(delta) || delta >= 0 ? PageKit.T.Cyan : PageKit.T.Red);
     }
 
     public static WidgetView CreateSummary(WidgetContext context)
     {
         TrendsWidgetModel model = Resolve(context);
-        (double[] values, _, _) = model.RangeValues(model.Metric);
-        double[] finite = values.Where(double.IsFinite).ToArray();
-        double total = finite.Sum();
-        double average = finite.Length == 0 ? 0 : finite.Average();
-        double max = finite.Length == 0 ? 0 : finite.Max();
-        int maxIndex = Array.IndexOf(values, max);
-        double previous = model.PreviousTotal(model.Metric);
-        double delta = previous > 0 ? (total - previous) * 100.0 / previous : double.NaN;
+        TrendMetricProjection projection = model.Projection(model.Metric);
 
         string peakLabel = model.Hourly
-            ? maxIndex >= 0 ? $"{model.FormatValue(max, model.Metric)} · {maxIndex:00}:00" : "--"
-            : maxIndex >= 0 ? $"{model.FormatValue(max, model.Metric)} · {model.Scope.Start.AddDays(maxIndex):MM-dd}" : "--";
-        int active = values.Count(value => double.IsFinite(value) && value > 0);
-        int elapsed = model.Hourly && model.Scope.End == DateTime.Today
-            ? Math.Min(24, DateTime.Now.Hour + 1)
-            : 24;
-        string activeText = model.Hourly ? $"{active} / {elapsed} 小时" : $"{active} / {values.Length} 天";
+            ? projection.PeakIndex >= 0 ? $"{model.FormatValue(projection.Maximum, model.Metric)} · {projection.PeakIndex:00}:00" : "--"
+            : projection.PeakIndex >= 0 ? $"{model.FormatValue(projection.Maximum, model.Metric)} · {model.Scope.Start.AddDays(projection.PeakIndex):MM-dd}" : "--";
+        string activeText = model.Hourly
+            ? $"{projection.ActiveCount} / {projection.ElapsedCount} 小时"
+            : $"{projection.ActiveCount} / {projection.Values.Length} 天";
 
         Control body = PageKit.StatStripBody(
-            (model.Hourly ? "今日总量" : "区间总量", model.FormatValue(total, model.Metric), PageKit.T.Accent),
-            (model.Hourly ? "每小时均值" : "日均", model.FormatValue(average, model.Metric), PageKit.T.Green),
+            (model.Hourly ? "今日总量" : "区间总量", model.FormatValue(projection.Total, model.Metric), PageKit.T.Accent),
+            (model.Hourly ? "每小时均值" : "日均", model.FormatValue(projection.Average, model.Metric), PageKit.T.Green),
             (model.Hourly ? "峰值时刻" : "峰值日", peakLabel, PageKit.T.Orange),
-            ("较上期", double.IsNaN(delta) ? "--" : $"{(delta >= 0 ? "+" : "")}{delta:0.#}%",
-                delta < 0 ? PageKit.T.Red : PageKit.T.Cyan),
+            ("较上期", double.IsNaN(projection.GrowthPercent) ? "--" : $"{(projection.GrowthPercent >= 0 ? "+" : "")}{projection.GrowthPercent:0.#}%",
+                projection.GrowthPercent < 0 ? PageKit.T.Red : PageKit.T.Cyan),
             (model.Hourly ? "活跃小时" : "活跃天", activeText, PageKit.T.Purple));
 
         return new WidgetView
@@ -330,7 +392,8 @@ internal static class TrendWidgets
                 "cumulative" => "周期累计增长曲线 · 看整体推进速度",
                 _ => model.Hourly ? "00:00 → 现在 · 今日 24 小时逐时视图" : "区间内的日值走势 · 今日尚未结束的时段不计"
             },
-            HeaderTrailing = PageKit.Badge(model.Hourly ? "HOURLY" : "TREND", PageKit.T.Accent),
+            FocusTone = PageKit.T.Accent,
+            Elevated = true,
             ContentPadding = new Thickness(16)
         };
     }
@@ -342,7 +405,6 @@ internal static class TrendWidgets
         {
             Content = new TrendDetailView(model),
             HeaderHint = "条形按区间峰值归一 · 局部翻页",
-            HeaderTrailing = PageKit.Badge(model.Hourly ? "HOUR" : "DAILY", PageKit.T.Green),
             ContentPadding = new Thickness(16)
         };
     }
@@ -354,7 +416,6 @@ internal static class TrendWidgets
         {
             Content = new TrendRhythmView(model),
             HeaderHint = model.Hourly ? "今日 24 小时击键分布 · 用于看当前节奏" : "当前区间各星期均值 · 用于判断稳定输出还是周末冲刺",
-            HeaderTrailing = PageKit.Badge(model.Hourly ? "TODAY" : "WEEK", PageKit.T.Purple),
             ContentPadding = new Thickness(16)
         };
     }
@@ -366,7 +427,6 @@ internal static class TrendWidgets
         {
             Content = new TrendInsightView(model),
             HeaderHint = "自动从当前全局范围提取",
-            HeaderTrailing = PageKit.Badge("INSIGHT", PageKit.T.Cyan),
             ContentPadding = new Thickness(16)
         };
     }
@@ -402,6 +462,7 @@ internal sealed class TrendChartView : UserControl
 
     private void Rebuild()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _selector.Children.Clear();
         _selector.IsVisible = !Narrow;
         string[] names = _model.MetricNames;
@@ -484,6 +545,7 @@ internal sealed class TrendImpulseChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         Rect plot = new(46, 12, Math.Max(1, Bounds.Width - 58), Math.Max(1, Bounds.Height - 42));
@@ -523,8 +585,8 @@ internal sealed class TrendImpulseChart : Control
         BarChartGeometry geometry = BarChart.Measure(
             plot,
             bars,
-            new BarChartOptions(Padding: 0, GapRatio: 0.28, IncludeZero: true, YMin: 0, YMax: max, YTickCount: 4));
-        BarChart.Draw(context, geometry, theme, showBaseline: true, cornerRadius: 2);
+            new BarChartOptions(Padding: 0, GapRatio: 0.16, IncludeZero: true, YMin: 0, YMax: max, YTickCount: 4));
+        BarChart.Draw(context, geometry, theme, showBaseline: true, cornerRadius: 4);
 
         IBrush muted = PageKit.Brush(theme.Muted);
         for (int tick = 0; tick <= 4; tick++)
@@ -582,6 +644,7 @@ internal sealed class TrendCumulativeChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         Rect plot = new(46, 12, Math.Max(1, Bounds.Width - 58), Math.Max(1, Bounds.Height - 42));
@@ -638,7 +701,7 @@ internal sealed class TrendCumulativeChart : Control
                 path.EndFigure(true);
             }
 
-            context.DrawGeometry(PageKit.Gradient(PageKit.Alpha(tone, 0.30), PageKit.Alpha(tone, 0.01), 90), null, area);
+            context.DrawGeometry(ChartInk.Area(tone), null, area);
 
             StreamGeometry line = new();
             using (StreamGeometryContext path = line.Open())
@@ -653,8 +716,11 @@ internal sealed class TrendCumulativeChart : Control
                 path.EndFigure(false);
             }
 
-            context.DrawGeometry(null, new Pen(PageKit.Brush(tone), 2), line);
-            context.DrawEllipse(PageKit.Brush(theme.Orange), null, points[^1], 3.2, 3.2);
+            context.DrawGeometry(null, new Pen(PageKit.Brush(tone), 2.8) { LineJoin = PenLineJoin.Round }, line);
+            if (sum > 0)
+            {
+                ChartInk.Peak(context, points[^1], tone, theme.Card);
+            }
         }
 
         IBrush muted = PageKit.Brush(theme.Muted);
@@ -713,6 +779,7 @@ internal sealed class TrendDetailView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         (double[] values, _, DateTime[] stamps) = _model.RangeValues(_model.Metric);
         double max = Math.Max(1, values.Where(double.IsFinite).DefaultIfEmpty(0).Max());
         List<Control> rows = [];
@@ -797,22 +864,12 @@ internal sealed class TrendDetailView : UserControl
 
     private static Control Bar(double fraction, bool peak, int column)
     {
-        Grid area = new() { Margin = new Thickness(2, 9, 6, 9) };
-        area.Children.Add(new Border
+        PageKit.Proportion area = new(fraction, peak ? PageKit.T.Orange : PageKit.T.Accent)
         {
-            Height = 6,
-            CornerRadius = new CornerRadius(3),
-            Background = PageKit.Brush(PageKit.Alpha(PageKit.T.Line, 0.22))
-        });
-        area.Children.Add(new Border
-        {
-            Height = 6,
-            CornerRadius = new CornerRadius(3),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Width = Math.Max(2, 110 * fraction),
-            Background = PageKit.Gradient(PageKit.Alpha(PageKit.T.Accent, 0.45),
-                peak ? PageKit.T.Orange : PageKit.T.Accent, 0)
-        });
+            Height = 9,
+            Margin = new Thickness(2, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
         Grid.SetColumn(area, column);
         return area;
     }
@@ -846,6 +903,7 @@ internal sealed class TrendRhythmView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         double height = Math.Clamp(Bounds.Height - (Bounds.Height is > 0 and < 120 ? 70 : 42), 30, 260);
         if (_model.Hourly)
@@ -916,6 +974,7 @@ internal sealed class TrendInsightView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         var (values, _, stamps) = _model.RangeValues(_model.Metric);
         double[] finite = values.Where(double.IsFinite).ToArray();
         double total = finite.Sum();
@@ -984,9 +1043,10 @@ internal sealed class AreaTrendChart : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
-        Rect plot = new(10, 12, Math.Max(1, Bounds.Width - 24), Math.Max(1, Bounds.Height - 42));
+        Rect plot = new(46, 14, Math.Max(1, Bounds.Width - 58), Math.Max(1, Bounds.Height - 44));
         if (_values.Length == 0)
         {
             return;
@@ -1024,6 +1084,8 @@ internal sealed class AreaTrendChart : Control
 
         DrawRuns(context, points, plot, tone);
 
+        double peakValue = _values.Where(double.IsFinite).DefaultIfEmpty(0).Max();
+        int peakIndex = peakValue > 0 ? Array.FindIndex(_values, value => value == peakValue) : -1;
         for (int i = 0; i < points.Length; i++)
         {
             if (points[i] is not { } point)
@@ -1035,8 +1097,18 @@ internal sealed class AreaTrendChart : Control
                 && (_hourly
                     ? _stamps[i].Hour == DateTime.Now.Hour && _stamps[i].Date == DateTime.Today
                     : _stamps[i].Date == DateTime.Today);
-            context.DrawEllipse(PageKit.Brush(current ? theme.Orange : tone), null, point,
-                current ? 3.4 : 2.2, current ? 3.4 : 2.2);
+            if (i == peakIndex)
+            {
+                ChartInk.Peak(context, point, tone, theme.Card);
+            }
+            else if (current)
+            {
+                ChartInk.Peak(context, point, theme.Orange, theme.Card);
+            }
+            else if (_values[i] > 0)
+            {
+                context.DrawEllipse(PageKit.Brush(tone), null, point, 2.2, 2.2);
+            }
         }
 
         int labelStep = _hourly ? 3 : Math.Max(1, _values.Length / 7);
@@ -1117,7 +1189,7 @@ internal sealed class AreaTrendChart : Control
                 path.EndFigure(true);
             }
 
-            context.DrawGeometry(PageKit.Gradient(PageKit.Alpha(tone, 0.32), PageKit.Alpha(tone, 0.01), 90), null, area);
+            context.DrawGeometry(ChartInk.Area(tone), null, area);
 
             StreamGeometry line = new();
             using (StreamGeometryContext path = line.Open())
@@ -1131,7 +1203,11 @@ internal sealed class AreaTrendChart : Control
                 path.EndFigure(false);
             }
 
-            context.DrawGeometry(null, new Pen(PageKit.Brush(tone), 2), line);
+            context.DrawGeometry(null, new Pen(PageKit.Brush(tone), 2.8)
+            {
+                LineJoin = PenLineJoin.Round,
+                LineCap = PenLineCap.Round
+            }, line);
         }
     }
 
@@ -1153,20 +1229,20 @@ internal sealed class WeekdayBars : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         string[] labels = ["一", "二", "三", "四", "五", "六", "日"];
-        double gap = 16;
+        double gap = Math.Min(10, Bounds.Width / 7 * 0.18);
         double width = Math.Max(8, (Bounds.Width - gap * 6) / 7);
         for (int i = 0; i < 7; i++)
         {
             double x = i * (width + gap);
-            double height = Math.Max(3, (Bounds.Height - 22) * _values[i] / _max);
+            double height = Math.Max(0, (Bounds.Height - 22) * _values[i] / _max);
             Color tone = i >= 5 ? theme.Purple : theme.Accent;
-            context.FillRectangle(PageKit.Brush(PageKit.Alpha(tone, 0.22)),
+            context.FillRectangle(PageKit.Brush(theme.Material.Track),
                 new Rect(x, 0, width, Math.Max(3, Bounds.Height - 22)), 4);
-            context.FillRectangle(PageKit.Gradient(PageKit.Alpha(tone, 0.45), tone, 90),
-                new Rect(x, Bounds.Height - 22 - height, width, height), 4);
+            ChartInk.Column(context, new Rect(x, Bounds.Height - 22 - height, width, height), tone, 5);
             Kms.Render.Primitives.TextBlock.DrawText(
                 context, labels[i], new Point(x + width / 2 - 5, Bounds.Height - 17),
                 8, PageKit.Brush(theme.Muted), Kms.Render.Primitives.TextBlock.DefaultFamily, maxWidth: 12);

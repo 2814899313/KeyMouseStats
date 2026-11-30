@@ -11,6 +11,7 @@ using Kms.Core.Model;
 using Kms.Core.Stats;
 using Kms.Core.Time;
 using Kms.Render.Tokens;
+using Kms.Render.Primitives;
 
 namespace Kms.App.Widgets;
 
@@ -76,7 +77,8 @@ internal static class InsightsWidgets
             "心流节律",
             $"{analysis.FocusScore:0.#}",
             "0–100 · 越高越稳定",
-            PageKit.T.Cyan);
+            PageKit.T.Cyan,
+            new KpiEnergy(analysis.FocusScore, 100, PageKit.T.Cyan, "心流节律 / 100 分"));
     }
 
     public static WidgetView CreateSummary(WidgetContext context)
@@ -113,7 +115,8 @@ internal static class InsightsWidgets
                 : model.Scope.IsToday
                     ? "点击/拖动时间线 → 时光机；橙=深度，蓝=常规，紫=碎片"
                     : $"时间线取最近活跃日 {model.Analysis.DetailDay.Date:MM-dd} · 点击/拖动查看时光机",
-            HeaderTrailing = PageKit.Badge("TIMEMACHINE", PageKit.T.Accent),
+            FocusTone = PageKit.T.Accent,
+            Elevated = true,
             ContentPadding = new Thickness(16)
         };
     }
@@ -127,7 +130,6 @@ internal static class InsightsWidgets
             HeaderHint = model.Scope.IsToday
                 ? "按深度 / 常规分钟段排序 · 局部翻页"
                 : $"{model.Scope.Caption} · 跨日专注段汇总",
-            HeaderTrailing = PageKit.Badge("FOCUS", PageKit.T.Green),
             ContentPadding = new Thickness(16)
         };
     }
@@ -141,7 +143,6 @@ internal static class InsightsWidgets
             HeaderHint = model.Scope.IsToday
                 ? "今日 24 小时活跃分钟"
                 : $"{model.Scope.Caption} 周 × 24 小时平均活跃分钟",
-            HeaderTrailing = PageKit.Badge(model.Scope.IsToday ? "TODAY" : "WEEK", PageKit.T.Purple),
             ContentPadding = new Thickness(16)
         };
     }
@@ -153,7 +154,6 @@ internal static class InsightsWidgets
         {
             Content = new InsightsRhythmView(model),
             HeaderHint = "从当前全局范围的心流分段、切换和峰值自动生成",
-            HeaderTrailing = PageKit.Badge("INSIGHT", PageKit.T.Cyan),
             ContentPadding = new Thickness(16)
         };
     }
@@ -183,12 +183,13 @@ internal sealed class FocusPulseView : UserControl
         UpdateDetail(_selectedMs);
         SizeChanged += (_, _) =>
         {
-            _timeline.Height = Math.Clamp(Bounds.Height - 68, 76, 260);
+            _timeline.Height = Math.Clamp(Bounds.Height - 96, 76, 260);
         };
     }
 
     private void UpdateDetail(long ms)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _detail.Children.Clear();
         DateTime local = InsightsAnalysis.ToLocal(ms);
         FlowSegment? segment = _model.Analysis.DetailFlow.SegmentAt(ms);
@@ -210,9 +211,37 @@ internal sealed class FocusPulseView : UserControl
             : string.IsNullOrEmpty(session.ProcessName)
                 ? System.IO.Path.GetFileName(session.ProcessPath)
                 : session.ProcessName;
-        _detail.Children.Add(PageKit.Muted(
-            $"前台：{appName} · 近 2 分钟 {density:0.#} 键/分 · 该段 {PageKit.FormatDuration((segment?.LengthMs ?? 0) / 1000.0)}",
-            9));
+        WrapPanel facts = new() { Orientation = Orientation.Horizontal };
+        facts.Children.Add(Fact("前台", appName, PageKit.T.Accent));
+        facts.Children.Add(Fact("输入密度", $"{density:0.#} 键/分", PageKit.T.Green));
+        facts.Children.Add(Fact(
+            "段长",
+            PageKit.FormatDuration((segment?.LengthMs ?? 0) / 1000.0),
+            PageKit.T.Orange));
+        _detail.Children.Add(facts);
+    }
+
+    private static Control Fact(string label, string value, Color tone)
+    {
+        return new Border
+        {
+            Padding = new Thickness(7, 3),
+            Margin = new Thickness(0, 0, 6, 4),
+            CornerRadius = new CornerRadius(6),
+            Background = PageKit.Brush(PageKit.Alpha(tone, 0.10)),
+            BorderBrush = PageKit.Brush(PageKit.Alpha(tone, 0.22)),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children =
+                {
+                    PageKit.Muted(label, 9),
+                    PageKit.Label(value, 10, tone, FontWeight.SemiBold, 150, TextTrimming.CharacterEllipsis)
+                }
+            }
+        };
     }
 }
 
@@ -235,6 +264,7 @@ internal sealed class FocusSessionsView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         List<Control> rows = [];
         List<FlowSegment> top = _model.Analysis.FocusSegments
             .OrderByDescending(segment => segment.LengthMs)
@@ -293,19 +323,38 @@ internal sealed class InsightsRhythmView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         _body.Children.Clear();
         InsightsAnalysis analysis = _model.Analysis;
         FlowSegment? longest = analysis.FocusSegments.OrderByDescending(segment => segment.LengthMs).FirstOrDefault();
-        _body.Children.Add(Insight("高峰时段", $"{analysis.PeakHour:00}:00 – {analysis.PeakHour + 1:00}:00", PageKit.T.Accent));
-        _body.Children.Add(Insight("最专注", longest is null
-            ? "--"
-            : $"{longest.LengthMs / 60000.0:0.#} 分钟 · {InsightsAnalysis.StateName(longest.State)}", PageKit.T.Orange));
-        if (Bounds.Height is 0 or >= 120)
+        Grid grid = new()
         {
-            _body.Children.Add(Insight("碎片占比",
-                $"{InsightsAnalysis.Share(analysis.FragmentedMs, analysis.ActiveMs):0.#}%", PageKit.T.Purple));
-            _body.Children.Add(Insight("上下文切换", $"{analysis.AppSwitches:N0} 次", PageKit.T.Cyan));
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            RowSpacing = 6,
+            ColumnSpacing = 8
+        };
+        Control[] items =
+        [
+            Insight("高峰时段", $"{analysis.PeakHour:00}:00 – {analysis.PeakHour + 1:00}:00", PageKit.T.Accent),
+            Insight("最专注", longest is null
+                ? "--"
+                : $"{longest.LengthMs / 60000.0:0.#} 分钟 · {InsightsAnalysis.StateName(longest.State)}", PageKit.T.Orange),
+            Insight("碎片占比", $"{InsightsAnalysis.Share(analysis.FragmentedMs, analysis.ActiveMs):0.#}%", PageKit.T.Purple),
+            Insight("上下文切换", $"{analysis.AppSwitches:N0} 次", PageKit.T.Cyan)
+        ];
+        for (int i = 0; i < items.Length; i++)
+        {
+            Grid.SetColumn(items[i], i % 2);
+            Grid.SetRow(items[i], i / 2);
+            if (i / 2 >= grid.RowDefinitions.Count)
+            {
+                grid.RowDefinitions.Add(new RowDefinition(0, GridUnitType.Auto));
+            }
+
+            grid.Children.Add(items[i]);
         }
+
+        _body.Children.Add(grid);
     }
 
     private static Control Insight(string label, string value, Color color)
@@ -321,8 +370,8 @@ internal sealed class InsightsRhythmView : UserControl
             Child = PageKit.Label("◆", 8, color)
         });
         StackPanel text = new() { Spacing = 1 };
-        text.Children.Add(PageKit.Muted(label, 9));
-        text.Children.Add(PageKit.Label(value, 11, PageKit.T.Text, FontWeight.SemiBold, 210, TextTrimming.CharacterEllipsis));
+        text.Children.Add(PageKit.Muted(label, 9.5));
+        text.Children.Add(PageKit.Label(value, 11.5, PageKit.T.Text, FontWeight.SemiBold, 190, TextTrimming.CharacterEllipsis));
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
         return row;
@@ -629,6 +678,7 @@ internal sealed class FlowTimeline : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         Rect plot = PlotRect();
@@ -680,7 +730,7 @@ internal sealed class FlowTimeline : Control
                 FlowState.Normal => theme.Accent,
                 _ => theme.Purple
             };
-            context.FillRectangle(PageKit.Gradient(PageKit.Alpha(tone, 0.55), tone, 0),
+            context.FillRectangle(ChartInk.DataBrush(tone, horizontal: true),
                 new Rect(x, bandTop, width, bandHeight), 4);
         }
 
@@ -757,6 +807,7 @@ internal sealed class WeekCalendar : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
         double[,] sums = new double[7, 24];

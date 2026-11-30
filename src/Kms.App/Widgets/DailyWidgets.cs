@@ -33,6 +33,10 @@ internal sealed class DailyWidgetModel : WidgetPageModel
             ? Range.Totals
             : AppScopeData.BuildProfileTotals(AppContext.Profile, Range.Totals);
         ActiveDays = Range.ActiveDays;
+        Apps = AppSnapshot.Build(Data,
+            PeriodMode ? scope.Start : SelectedDate,
+            PeriodMode ? scope.End : SelectedDate,
+            categoryService: AppContext.CategoryService);
     }
 
     public AppPageContext AppContext { get; }
@@ -52,6 +56,8 @@ internal sealed class DailyWidgetModel : WidgetPageModel
     public DayRecord Totals { get; }
 
     public int ActiveDays { get; }
+
+    public AppSnapshot Apps { get; }
 
     public IReadOnlyDictionary<int, long> KeyCounts => !AppContext.IsAll
         ? Totals.KeyCounts
@@ -98,7 +104,7 @@ internal sealed class DailyWidgetModel : WidgetPageModel
 
 internal static class DailyWidgets
 {
-    private static DailyWidgetModel Resolve(WidgetContext context) =>
+    internal static DailyWidgetModel Resolve(WidgetContext context) =>
         context.ResolveModel("daily", () => new DailyWidgetModel(
             context.Data,
             context.Scope,
@@ -113,9 +119,8 @@ internal static class DailyWidgets
             Content = new DailyHeroView(model),
             ShowHeader = false,
             ContentPadding = new Thickness(0),
-            FillOpacity = 0,
-            BorderOpacity = 0,
-            Elevated = false
+            FocusTone = PageKit.T.Accent,
+            Elevated = true
         };
     }
 
@@ -126,7 +131,6 @@ internal static class DailyWidgets
         {
             Content = new DailyTimelineView(model),
             HeaderHint = "活跃段与空闲段 · 今天未结束",
-            HeaderTrailing = PageKit.Badge("24H", PageKit.T.Accent),
             ContentPadding = new Thickness(16)
         };
     }
@@ -138,19 +142,22 @@ internal static class DailyWidgets
         {
             Content = new DailyPeriodChartView(model),
             HeaderHint = "按日汇总击键 · 范围由全局时间维度决定",
-            HeaderTrailing = PageKit.Badge(model.Scope.Scope == TimeScope.ThisWeek ? "WEEK" : "MONTH", PageKit.T.Accent),
             ContentPadding = new Thickness(16)
         };
     }
 
     public static WidgetView CreateApps(WidgetContext context)
     {
+        if (context.VariantId is "treemap" or "bubbles")
+        {
+            return new AppAreaVariantRenderer(context.VariantId, daily: true).Render(context);
+        }
+
         DailyWidgetModel model = Resolve(context);
         return new WidgetView
         {
             Content = new DailyAppListView(model),
             HeaderHint = "按活跃时长排序 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("APPS", PageKit.T.Green),
             ContentPadding = new Thickness(16)
         };
     }
@@ -162,7 +169,6 @@ internal static class DailyWidgets
         {
             Content = new DailyHighlightsView(model),
             HeaderHint = model.PeriodMode ? "当前全局范围值得记住的数字" : "单日值得记住的数字",
-            HeaderTrailing = PageKit.Badge("HIGHLIGHT", PageKit.T.Orange),
             ContentPadding = new Thickness(12)
         };
     }
@@ -174,7 +180,6 @@ internal static class DailyWidgets
         {
             Content = new DailyKeyListView(model),
             HeaderHint = model.PeriodMode ? "当前范围最常用的键 · 局部翻页" : "当天最常用的键 · 局部翻页",
-            HeaderTrailing = PageKit.Badge("KEYS", PageKit.T.Purple),
             ContentPadding = new Thickness(12)
         };
     }
@@ -188,76 +193,56 @@ internal sealed class DailyHeroView : UserControl
         long total = model.PeriodMode
             ? model.Totals.Keys + model.Totals.Clicks + model.Totals.Wheel
             : (model.Day?.Keys ?? 0) + (model.Day?.Clicks ?? 0) + (model.Day?.Wheel ?? 0);
-        string topApp = model.PeriodMode
-            ? model.Totals.Apps.Count == 0
-                ? "暂无应用"
-                : PageKit.AggregateApps(model.Totals.Apps.Values).FirstOrDefault()?.AppName ?? "暂无应用"
-            : model.Day?.Apps.Values is null
-                ? "暂无应用"
-                : PageKit.AggregateApps(model.Day.Apps.Values).FirstOrDefault()?.AppName ?? "暂无应用";
+        string topApp = model.Apps.Ranking().Rows.FirstOrDefault()?.App.Name ?? "暂无应用";
         double averageActive = model.ActiveDays == 0 ? 0 : model.Totals.ActiveSeconds / model.ActiveDays;
         double active = model.PeriodMode ? model.Totals.ActiveSeconds : model.Day?.ActiveSeconds ?? 0;
 
         Grid hero = new()
         {
             ColumnDefinitions = new ColumnDefinitions("1.45*,1*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            RowDefinitions = new RowDefinitions("*,Auto"),
             ColumnSpacing = 18,
             RowSpacing = 8
         };
 
-        StackPanel left = new() { Spacing = 5 };
-        left.Children.Add(PageKit.Badge(
-            model.PeriodMode
-                ? model.Scope.Scope == TimeScope.ThisWeek ? "本周汇总" : "本月汇总"
-                : model.Day is null ? "无记录" : DailyWidgetModel.Weekday(model.SelectedDate),
-            theme.Orange));
-        left.Children.Add(PageKit.Label(
+        StackPanel left = new() { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        Avalonia.Controls.TextBlock dateLabel = PageKit.Label(
             model.PeriodMode ? model.Scope.RangeText : model.SelectedDate.ToString("yyyy.MM.dd"),
-            24, theme.Text, FontWeight.SemiBold));
-        StackPanel valueRow = new()
+            20, theme.Text, FontWeight.Medium);
+        left.Children.Add(dateLabel);
+        HeroValue heroValue = new(
+            PageKit.FormatCount(model.PeriodMode ? model.Totals.Keys : model.Day?.Keys ?? 0) + " 次击键", theme.Text)
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 9,
-            VerticalAlignment = VerticalAlignment.Bottom
+            Height = 58
         };
-        valueRow.Children.Add(PageKit.Label(
-            PageKit.FormatCount(model.PeriodMode ? model.Totals.Keys : model.Day?.Keys ?? 0),
-            32, theme.Text, FontWeight.Bold));
-        valueRow.Children.Add(new StackPanel
-        {
-            Spacing = 1,
-            Margin = new Thickness(0, 0, 0, 6),
-            Children =
-            {
-                PageKit.Label("次击键", 13, theme.Text, FontWeight.SemiBold),
-                PageKit.Muted(model.PeriodMode
-                    ? $"{model.ActiveDays} 个活跃天 · 日均 {PageKit.FormatDuration(averageActive)}"
-                    : $"{PageKit.FormatDuration(active)} 活跃", 9)
-            }
-        });
-        left.Children.Add(valueRow);
+        heroValue.SetSize(50);
+        left.Children.Add(heroValue);
+        left.Children.Add(PageKit.Muted(model.PeriodMode
+            ? $"{model.ActiveDays} 个活跃天 · 日均 {PageKit.FormatDuration(averageActive)}"
+            : $"{DailyWidgetModel.Weekday(model.SelectedDate)} · {PageKit.FormatDuration(active)} 活跃", 9));
         left.Children.Add(PageKit.Label(
             model.PeriodMode
                 ? $"本{(model.Scope.Scope == TimeScope.ThisWeek ? "周" : "月")}最常停在「{topApp}」"
                 : $"今天最常停在「{topApp}」",
             11, theme.Cyan, FontWeight.Medium, 330, TextTrimming.CharacterEllipsis));
-        left.Children.Add(PageKit.Muted(model.PeriodMode
+        Control summaryNote = PageKit.Muted(model.PeriodMode
             ? $"{model.Totals.Sessions.Count} 个活跃段 · 峰值 {model.Totals.PeakApm} APM · {model.Totals.AppSwitches:N0} 次应用切换"
             : model.Day is null
                 ? "还没有当天记录"
-                : $"{model.Day.Sessions.Count} 个活跃段 · 峰值 {model.Day.PeakApm} APM · {model.Day.AppSwitches} 次应用切换", 9));
+                : $"{model.Day.Sessions.Count} 个活跃段 · 峰值 {model.Day.PeakApm} APM · {model.Day.AppSwitches} 次应用切换", 9);
+        left.Children.Add(summaryNote);
         hero.Children.Add(left);
 
-        StackPanel right = new() { Spacing = 4 };
-        right.Children.Add(new PageKit.Ring(
+        StackPanel right = new() { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        PageKit.Ring ring = new(
             [
                 new DonutSlice(model.PeriodMode ? model.Totals.Keys : model.Day?.Keys ?? 0, theme.Accent),
                 new DonutSlice(model.PeriodMode ? model.Totals.Clicks : model.Day?.Clicks ?? 0, theme.Green),
                 new DonutSlice(model.PeriodMode ? model.Totals.Wheel : model.Day?.Wheel ?? 0, theme.Purple)
             ],
             PageKit.FormatCount(total),
-            model.PeriodMode ? "区间输入" : "输入事件") { Height = 94 });
+            model.PeriodMode ? "区间输入" : "输入事件") { Height = 94 };
+        right.Children.Add(ring);
         right.Children.Add(PageKit.Legend(
             (theme.Accent, "击键"),
             (theme.Green, "点击"),
@@ -291,14 +276,17 @@ internal sealed class DailyHeroView : UserControl
 
         Content = new Border
         {
-            Background = PageKit.Gradient(PageKit.Alpha(theme.Orange, 0.18),
-                PageKit.Alpha(theme.Card, 0.94), 120),
-            BorderBrush = PageKit.Brush(PageKit.Alpha(theme.Orange, 0.32)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(PageKit.R(12, 18)),
             Padding = new Thickness(16, 12),
-            BoxShadow = PageKit.Shadow(28, 12, 0.18),
             Child = hero
+        };
+        SizeChanged += (_, _) =>
+        {
+            bool compact = Bounds.Height is > 0 and < 185;
+            dateLabel.FontSize = compact ? 18 : 20;
+            heroValue.Height = compact ? 44 : 58;
+            heroValue.SetSize(compact ? 40 : 50);
+            summaryNote.IsVisible = !compact;
+            ring.Height = Math.Clamp(Bounds.Height - 104, 60, 125);
         };
     }
 
@@ -374,9 +362,8 @@ internal sealed class DailyAppListView : UserControl
 
     private void Build()
     {
-        IReadOnlyList<AppUsage> apps = _model.PeriodMode
-            ? PageKit.AggregateApps(_model.Totals.Apps.Values)
-            : _model.Day is null ? [] : PageKit.AggregateApps(_model.Day.Apps.Values);
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
+        IReadOnlyList<AppVisualItem> apps = _model.Apps.Ranking().Display(10).Items;
         List<Control> rows = [];
         if (apps.Count == 0)
         {
@@ -385,15 +372,15 @@ internal sealed class DailyAppListView : UserControl
             return;
         }
 
-        double max = Math.Max(1, apps.Max(app => app.ActiveSeconds));
         int rank = 1;
-        foreach (AppUsage app in apps.Take(10))
+        foreach (AppVisualItem item in apps)
         {
+            AppRow app = item.App;
             rows.Add(PageKit.RankRow(
                 rank++,
-                app.AppName,
-                PageKit.FormatDuration(app.ActiveSeconds),
-                app.ActiveSeconds / max,
+                app.Name,
+                PageKit.FormatDuration(app.Seconds),
+                item.RankFraction,
                 rank switch
                 {
                     2 => PageKit.T.Green,
@@ -504,6 +491,7 @@ internal sealed class DailyKeyListView : UserControl
 
     private void Build()
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         IReadOnlyDictionary<int, long> counts = _model.KeyCounts;
         List<Control> rows = [];
         if (counts.Count == 0)
@@ -544,10 +532,14 @@ internal sealed class DayTimeline : Control
 
     public override void Render(DrawingContext context)
     {
+        using var cardTheme = Kms.Render.Theming.CardThemeScope.Enter(this);
         base.Render(context);
         ThemeTokens theme = PageKit.T;
-        Rect plot = new(8, 10, Math.Max(1, Bounds.Width - 16), Math.Max(1, Bounds.Height - 30));
-        context.FillRectangle(PageKit.Brush(PageKit.Alpha(theme.Line, 0.18)), new Rect(plot.Left, 34, plot.Width, 48), 7);
+        Rect plot = new(8, 8, Math.Max(1, Bounds.Width - 16), Math.Max(1, Bounds.Height - 32));
+        double laneHeight = Math.Clamp(plot.Height * 0.70, 18, 64);
+        double laneY = plot.Top + Math.Max(0, (plot.Height - laneHeight) / 2);
+        Rect lane = new(plot.Left, laneY, plot.Width, laneHeight);
+        context.FillRectangle(PageKit.Brush(theme.Material.Track), lane, 8);
         if (_day is not null)
         {
             foreach (ActiveSession session in _day.Sessions)
@@ -555,10 +547,11 @@ internal sealed class DayTimeline : Control
                 double start = Math.Clamp((session.Start - _day.Date).TotalHours / 24.0, 0, 1);
                 double end = Math.Clamp((session.End - _day.Date).TotalHours / 24.0, 0, 1);
                 double x = plot.Left + plot.Width * start;
-                double width = Math.Max(2, plot.Width * (end - start));
+                double width = Math.Min(plot.Right - x, Math.Max(1, plot.Width * (end - start)));
                 Color tone = session.Seconds >= 1200 ? theme.Orange : session.Seconds >= 300 ? theme.Accent : theme.Cyan;
-                context.FillRectangle(PageKit.Gradient(PageKit.Alpha(tone, 0.45), tone, 0),
-                    new Rect(x, 34, width, 48), 4);
+                context.FillRectangle(theme.ChartFinish == ChartFinish.Inherit
+                    ? ChartInk.VerticalGradient(tone, PageKit.Alpha(tone, 0.42)) : ChartInk.DataBrush(tone),
+                    new Rect(x, laneY, width, laneHeight), 5);
             }
         }
 
@@ -567,9 +560,9 @@ internal sealed class DayTimeline : Control
         {
             double x = plot.Left + plot.Width * hour / 24.0;
             context.DrawLine(new Pen(PageKit.Brush(PageKit.Alpha(theme.Line, 0.45)), 1),
-                new Point(x, 28), new Point(x, 88));
+                new Point(x, plot.Top), new Point(x, plot.Bottom));
             Kms.Render.Primitives.TextBlock.DrawText(
-                context, hour == 24 ? "24" : hour.ToString("00"), new Point(x - 7, 94),
+                context, hour == 24 ? "24" : hour.ToString("00"), new Point(x - 7, plot.Bottom + 6),
                 9, muted, Kms.Render.Primitives.TextBlock.NumericFamily, maxWidth: 18);
         }
 
@@ -577,11 +570,11 @@ internal sealed class DayTimeline : Control
         {
             double x = plot.Left + plot.Width * Math.Clamp(DateTime.Now.TimeOfDay.TotalHours / 24.0, 0, 1);
             context.DrawLine(new Pen(PageKit.Brush(PageKit.Alpha(theme.Orange, 0.7)), 1, new DashStyle([3, 3], 0)),
-                new Point(x, 26), new Point(x, 88));
+                new Point(x, plot.Top), new Point(x, plot.Bottom));
         }
 
         Kms.Render.Primitives.TextBlock.DrawText(
-            context, "活跃", new Point(plot.Left, 38), 8, PageKit.Brush(theme.Accent),
+            context, "活跃", new Point(plot.Left + 4, laneY + 4), 8, PageKit.Brush(theme.Accent),
             Kms.Render.Primitives.TextBlock.DefaultFamily);
     }
 }
