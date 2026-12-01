@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace KeyMouseStats
 {
@@ -44,6 +45,122 @@ namespace KeyMouseStats
         }
     }
 
+    /// <summary>
+    /// 专用的前台窗口采样器。只跑在独立后台线程,任意两次采样之间都不会占用 UI 线程;
+    /// 退出使用 CancellationToken,Stop 会等待线程最多 1 秒,不会把关闭流程拖住。
+    /// 采集到的 AppUsage 由 ForegroundApp 发布为不可变快照,钩子/UI 只做 Volatile.Read。
+    /// </summary>
+    internal sealed class ForegroundSampler
+    {
+        private readonly Func<AppUsage> _capture;
+        private readonly Action<AppUsage> _publish;
+        private readonly int _intervalMs;
+        private readonly object _gate = new object();
+        private CancellationTokenSource _cancellation;
+        private volatile Thread _thread;
+        private long _samples;
+        private long _failures;
+        private long _lastSampleTick;
+
+        internal ForegroundSampler(Func<AppUsage> capture, Action<AppUsage> publish, int intervalMs)
+        {
+            if (capture == null) throw new ArgumentNullException("capture");
+            _capture = capture;
+            _publish = publish;
+            _intervalMs = intervalMs < 50 ? 50 : intervalMs;
+        }
+
+        internal bool IsRunning { get { return _thread != null; } }
+        internal int IntervalMs { get { return _intervalMs; } }
+        internal long SampleCount { get { return Interlocked.Read(ref _samples); } }
+        internal long FailureCount { get { return Interlocked.Read(ref _failures); } }
+        internal long LastSampleTick { get { return Interlocked.Read(ref _lastSampleTick); } }
+
+        /// <summary>启动采样线程。已在运行时返回 false(幂等,不叠线程)。</summary>
+        internal bool Start()
+        {
+            lock (_gate)
+            {
+                if (_thread != null) return false;
+                CancellationTokenSource cancellation = new CancellationTokenSource();
+                CancellationToken token = cancellation.Token;
+                Thread thread = new Thread(delegate() { Loop(token); });
+                thread.IsBackground = true;
+                thread.Name = "kms-foreground-sampler";
+                thread.Priority = ThreadPriority.BelowNormal;
+                _cancellation = cancellation;
+                _thread = thread;
+                thread.Start();
+                return true;
+            }
+        }
+
+        private void Loop(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                long started = Stopwatch.GetTimestamp();
+                try
+                {
+                    AppUsage snapshot = _capture();
+                    if (snapshot != null)
+                    {
+                        if (_publish != null) _publish(snapshot);
+                        Interlocked.Increment(ref _samples);
+                        Interlocked.Exchange(ref _lastSampleTick, Environment.TickCount);
+                    }
+                }
+                catch (Exception)
+                {
+                    Interlocked.Increment(ref _failures);
+                }
+
+                long elapsedMs = (long)((Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency);
+                int wait = _intervalMs - (int)elapsedMs;
+                if (wait < 10) wait = 10;
+                try
+                {
+                    if (token.WaitHandle.WaitOne(wait)) break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+            }
+        }
+
+        /// <summary>取消并等待后台线程退出。可从任意 UI / 退出路径调用。</summary>
+        internal void Stop()
+        {
+            CancellationTokenSource cancellation;
+            Thread thread;
+            lock (_gate)
+            {
+                cancellation = _cancellation;
+                thread = _thread;
+                _cancellation = null;
+                _thread = null;
+            }
+            if (cancellation != null)
+            {
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
+            }
+            if (thread != null && thread != Thread.CurrentThread)
+            {
+                try { thread.Join(1000); } catch (ThreadStateException) { }
+            }
+            if (cancellation != null)
+            {
+                try { cancellation.Dispose(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        internal void Dispose()
+        {
+            Stop();
+        }
+    }
+
     internal static class ForegroundApp
     {
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -66,54 +183,180 @@ namespace KeyMouseStats
         private static long _titleTick;
         private static string _titleText = "";
 
-        // Capture on the same UI thread as the low-level hooks. Never read files or enumerate processes here.
+        // CaptureCore 只在后台采样线程(或测试)里调用。锁只保护这组解析缓存,
+        // 钩子热路径不会进入,因此不会给 CallNextHookEx 增加任何等待。
+        private static readonly object CaptureGate = new object();
+        private static long _snapshotSequence;
+
+        private struct CaptureResult
+        {
+            internal IntPtr Window;
+            internal AppUsage App;
+        }
+
+        /// <summary>
+        /// 发布给 UI / 钩子的不可变快照。AppUsage 发布后按只读对待;
+        /// 读取方只做一次 Volatile.Read,绝不触发系统调用。
+        /// </summary>
+        internal sealed class PublishedSnapshot
+        {
+            internal readonly AppUsage App;
+            internal readonly IntPtr Window;
+            internal readonly long CapturedTick;
+            internal readonly long Sequence;
+
+            internal PublishedSnapshot(AppUsage app, IntPtr window, long capturedTick, long sequence)
+            {
+                App = app;
+                Window = window;
+                CapturedTick = capturedTick;
+                Sequence = sequence;
+            }
+        }
+
+        private static PublishedSnapshot _published;
+        private static ForegroundSampler _sampler;
+        private static readonly object SamplerGate = new object();
+
+        private static CaptureResult CaptureCore()
+        {
+            lock (CaptureGate)
+            {
+                try
+                {
+                    IntPtr window = GetForegroundWindow();
+                    uint pid;
+                    if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0 || pid == 0)
+                        return new CaptureResult { Window = window, App = new AppUsage { Title = "无法识别的前台窗口" } };
+                    if (window != _lastWindow || pid != _lastPid || DateTime.UtcNow >= _expires)
+                    {
+                        _lastWindow = window; _lastPid = pid; _lastPath = "";
+                        IntPtr process = OpenProcess(0x1000, false, pid); // QUERY_LIMITED_INFORMATION
+                        if (process != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                StringBuilder path = new StringBuilder(32768);
+                                uint size = (uint)path.Capacity;
+                                if (QueryFullProcessImageName(process, 0, path, ref size)) _lastPath = path.ToString();
+                            }
+                            finally { CloseHandle(process); }
+                        }
+                        _expires = DateTime.UtcNow.AddSeconds(2);
+                    }
+                    TitleBuffer.Length = 0;
+                    // 标题按 1 秒缓存:GetWindowText 是跨进程调用,目标程序卡住时会阻塞几百毫秒。
+                    // 这段代码现在只跑在后台采样线程,不占用消息泵;1 秒误差对归因没有影响。
+                    long nowTick = Environment.TickCount;
+                    if (window != _titleWindow || nowTick - _titleTick > 1000)
+                    {
+                        GetWindowText(window, TitleBuffer, TitleBuffer.Capacity);
+                        _titleWindow = window;
+                        _titleTick = nowTick;
+                        _titleText = TitleBuffer.Length == 0 ? "无标题窗口" : TitleBuffer.ToString();
+                    }
+                    uint verifiedPid;
+                    if (GetForegroundWindow() != window || GetWindowThreadProcessId(window, out verifiedPid) == 0 || verifiedPid != pid)
+                        return new CaptureResult { Window = window, App = new AppUsage { Title = "窗口切换中 / 无法归因" } };
+                    return new CaptureResult
+                    {
+                        Window = window,
+                        App = new AppUsage { ProcessPath = _lastPath, Title = _titleText }
+                    };
+                }
+                catch
+                {
+                    return new CaptureResult { Window = IntPtr.Zero, App = new AppUsage { Title = "无法识别的前台窗口" } };
+                }
+            }
+        }
+
+        /// <summary>
+        /// 同步抓取一次前台窗口。仅供后台采样线程 / 测试使用;
+        /// 产品里的 UI 定时器与低级钩子都不得调用它。
+        /// </summary>
         public static AppUsage Capture()
         {
-            try
+            CaptureResult result = CaptureCore();
+            PublishSnapshot(result.App, result.Window);
+            return result.App;
+        }
+
+        private static void PublishSnapshot(AppUsage app, IntPtr window)
+        {
+            if (app == null) app = UnknownSnapshot;
+            PublishedSnapshot snapshot = new PublishedSnapshot(app, window, Environment.TickCount,
+                Interlocked.Increment(ref _snapshotSequence));
+            Volatile.Write(ref _published, snapshot);
+        }
+
+        /// <summary>测试用:直接发布一份快照,验证 Volatile 读取路径。</summary>
+        internal static void PublishForTest(AppUsage app, IntPtr window)
+        {
+            PublishSnapshot(app, window);
+        }
+
+        internal static long SnapshotSequence
+        {
+            get { PublishedSnapshot snapshot = Volatile.Read(ref _published); return snapshot == null ? 0 : snapshot.Sequence; }
+        }
+
+        internal static long SnapshotAgeMilliseconds
+        {
+            get
             {
-                IntPtr window = GetForegroundWindow();
-                uint pid;
-                if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0 || pid == 0)
-                    return new AppUsage { Title = "无法识别的前台窗口" };
-                if (window != _lastWindow || pid != _lastPid || DateTime.UtcNow >= _expires)
-                {
-                    _lastWindow = window; _lastPid = pid; _lastPath = "";
-                    IntPtr process = OpenProcess(0x1000, false, pid); // QUERY_LIMITED_INFORMATION
-                    if (process != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            StringBuilder path = new StringBuilder(32768);
-                            uint size = (uint)path.Capacity;
-                            if (QueryFullProcessImageName(process, 0, path, ref size)) _lastPath = path.ToString();
-                        }
-                        finally { CloseHandle(process); }
-                    }
-                    _expires = DateTime.UtcNow.AddSeconds(2);
-                }
-                TitleBuffer.Length = 0;
-                // 标题按 1 秒缓存:GetWindowText 是跨进程调用,目标程序卡住时会阻塞几百毫秒,
-                // 而这个回调跑在低级键鼠钩子里 —— 超过 LowLevelHooksTimeout(默认 300 ms)
-                // Windows 就会静默摘钩子,表现为「鼠标点击/滚轮突然不再统计」。
-                // 连续点击时没必要每次重新取标题,1 秒的误差对归因没有影响。
-                long nowTick = Environment.TickCount;
-                if (window != _titleWindow || nowTick - _titleTick > 1000)
-                {
-                    GetWindowText(window, TitleBuffer, TitleBuffer.Capacity);
-                    _titleWindow = window;
-                    _titleTick = nowTick;
-                    _titleText = TitleBuffer.Length == 0 ? "无标题窗口" : TitleBuffer.ToString();
-                }
-                uint verifiedPid;
-                if (GetForegroundWindow() != window || GetWindowThreadProcessId(window, out verifiedPid) == 0 || verifiedPid != pid)
-                    return new AppUsage { Title = "窗口切换中 / 无法归因" };
-                // v3.0:把成功解析的快照发布给钩子热路径(ForegroundApp.Cached),
-                // 这样钩子里只需读一个字段,不再触发任何跨进程调用。
-                AppUsage snapshot = new AppUsage { ProcessPath = _lastPath, Title = _titleText };
-                _lastSnapshot = snapshot;
-                return snapshot;
+                PublishedSnapshot snapshot = Volatile.Read(ref _published);
+                return snapshot == null ? long.MaxValue : unchecked((uint)(Environment.TickCount - snapshot.CapturedTick));
             }
-            catch { return new AppUsage { Title = "无法识别的前台窗口" }; }
+        }
+
+        internal static IntPtr LastSnapshotWindow
+        {
+            get { PublishedSnapshot snapshot = Volatile.Read(ref _published); return snapshot == null ? IntPtr.Zero : snapshot.Window; }
+        }
+
+        internal static bool HasSnapshot { get { return Volatile.Read(ref _published) != null; } }
+
+        internal static bool SamplerRunning
+        {
+            get { lock (SamplerGate) return _sampler != null && _sampler.IsRunning; }
+        }
+
+        internal static long SamplerSampleCount
+        {
+            get { lock (SamplerGate) return _sampler == null ? 0 : _sampler.SampleCount; }
+        }
+
+        internal static long SamplerFailureCount
+        {
+            get { lock (SamplerGate) return _sampler == null ? 0 : _sampler.FailureCount; }
+        }
+
+        /// <summary>
+        /// 启动独立前台窗口采样器。默认 250 ms 一次,与 UI 定时器同节奏但完全解耦。
+        /// 幂等:重复调用不会创建第二个线程。
+        /// </summary>
+        internal static bool StartSampler(int intervalMs = 250)
+        {
+            lock (SamplerGate)
+            {
+                if (_sampler != null && _sampler.IsRunning) return true;
+                if (_sampler != null) { _sampler.Stop(); _sampler = null; }
+                ForegroundSampler sampler = new ForegroundSampler(Capture, null, intervalMs);
+                _sampler = sampler;
+                return sampler.Start();
+            }
+        }
+
+        internal static void StopSampler()
+        {
+            ForegroundSampler sampler;
+            lock (SamplerGate)
+            {
+                sampler = _sampler;
+                _sampler = null;
+            }
+            if (sampler != null) sampler.Stop();
         }
         // ------------------------------------------------------------ 后台窗口解析(Step 3)
         //
@@ -148,7 +391,6 @@ namespace KeyMouseStats
         private static readonly object CacheGate = new object();
         private static readonly object UwpGate = new object();
         private static long _cacheUse;
-        private static AppUsage _lastSnapshot;
         private static readonly AppUsage UnknownSnapshot = new AppUsage { Title = "无法识别的前台窗口" };
 
         private delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
@@ -160,11 +402,14 @@ namespace KeyMouseStats
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int maxCount);
 
-        /// <summary>钩子热路径取用的最近一次已知前台快照 —— 纯字段读,零系统调用。</summary>
+        /// <summary>
+        /// 钩子 / UI 热路径取用的最近一次已知前台快照 —— 一次 Volatile.Read,
+        /// 零系统调用、零分配、绝不等待后台采样线程。
+        /// </summary>
         internal static AppUsage Cached()
         {
-            AppUsage snapshot = _lastSnapshot;
-            return snapshot == null ? UnknownSnapshot : snapshot;
+            PublishedSnapshot snapshot = Volatile.Read(ref _published);
+            return snapshot == null ? UnknownSnapshot : snapshot.App;
         }
 
         /// <summary>
@@ -196,7 +441,8 @@ namespace KeyMouseStats
                 entry.LastUsed = ++_cacheUse;
                 HwndCache[hwnd] = entry;
                 if (HwndCache.Count > CacheCapacity) EvictOldestEntry();
-                _lastSnapshot = new AppUsage { ProcessPath = info.ProcessPath, Title = info.WindowTitle };
+                // 写线程解析到的窗口同样以不可变快照发布,钩子只读不算。
+                PublishSnapshot(new AppUsage { ProcessPath = info.ProcessPath, Title = info.WindowTitle }, hwnd);
             }
             return info;
         }
@@ -207,8 +453,8 @@ namespace KeyMouseStats
             lock (CacheGate)
             {
                 HwndCache.Clear();
-                _lastSnapshot = null;
             }
+            Volatile.Write(ref _published, null);
         }
 
         private static void EvictOldestEntry()

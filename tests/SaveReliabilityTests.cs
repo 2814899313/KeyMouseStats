@@ -21,7 +21,9 @@ internal static class SaveReliabilityTests
         Store.RollDay(DateTime.Today);
         for (int i = 0; i < days; i++)
         {
-            DateTime date = DateTime.Today.AddDays(-i);
+            // 本测试只替换当前月快照;月初使用合成的后续日期,避免改写只保存一次的历史月归档。
+            // 跨月存储与归档行为由 MonthlyStorageTests 单独覆盖。
+            DateTime date = DateTime.Today.AddDays(DateTime.Today.Day >= days ? -i : i);
             DayRecord day = i == 0 ? Store.Today : new DayRecord();
             day.Date = date;
             day.Keys = baseKeys + i;

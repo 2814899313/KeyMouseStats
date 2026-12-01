@@ -16,6 +16,210 @@ using System.Windows.Forms;
 
 namespace KeyMouseStats
 {
+    /// <summary>面板每秒刷新决策。纯函数,便于回归测试。</summary>
+    internal enum DashboardRefreshMode
+    {
+        /// <summary>无变化:本秒不产生任何重绘。</summary>
+        None = 0,
+        /// <summary>数据版本变化:场景缓存失效并整窗重绘。</summary>
+        Full = 1,
+        /// <summary>实时详情卡:只刷新详情区域。</summary>
+        DetailOnly = 2,
+        /// <summary>头部时钟:只刷新右上角时钟区域。</summary>
+        ClockOnly = 3,
+        /// <summary>总览实时指标行(APM/速率/有效时长):只刷新该行。</summary>
+        OverviewLive = 4,
+        /// <summary>总览页脚实时状态(本段时长/峰值 APM/实时键):只刷新页脚。</summary>
+        FooterLive = 5
+    }
+
+    /// <summary>
+    /// 1 秒定时器的脏标记策略。
+    ///
+    /// 旧行为:只要面板可见,每秒 ClearHoverCache() + 整窗 Invalidate(),
+    /// 静置时也持续销毁场景缓存并全量重绘。
+    /// 新行为:
+    ///  · 数据版本(StatsRevision.Value)变化 → Full,场景缓存失效;
+    ///  · 同一秒内没有变化 → None,完全不请求重绘;
+    ///  · 秒变化 → 只在时钟/实时指标/实时页脚之间轮换一个局部区域。
+    /// 静态页(按键热力、应用排行、时段分布)在静置时不会被整窗刷新。
+    /// </summary>
+    internal static class DashboardRefreshPlanner
+    {
+        internal static DashboardRefreshMode Decide(
+            long revision, long seenRevision,
+            int second, int seenSecond,
+            bool overview, bool detailOpen, bool detailLive,
+            int phase)
+        {
+            if (revision != seenRevision)
+            {
+                // 详情卡打开时页面正文不可见:非实时详情无需重绘;实时详情只刷卡片。
+                if (detailOpen) return detailLive ? DashboardRefreshMode.DetailOnly : DashboardRefreshMode.None;
+                return DashboardRefreshMode.Full;
+            }
+            if (second == seenSecond) return DashboardRefreshMode.None;
+            if (detailOpen) return detailLive ? DashboardRefreshMode.DetailOnly : DashboardRefreshMode.None;
+
+            // 每 6 秒一轮:4 秒时钟、1 秒总览实时指标、1 秒总览实时页脚。
+            // 任何一秒最多只失效一个区域,避免多个不相交矩形合并成整窗重绘。
+            int slot = phase % 6;
+            if (slot < 0) slot += 6;
+            if (overview && slot == 4) return DashboardRefreshMode.OverviewLive;
+            if (overview && slot == 5) return DashboardRefreshMode.FooterLive;
+            return DashboardRefreshMode.ClockOnly;
+        }
+
+        /// <summary>只有 Full 需要销毁场景缓存;局部刷新必须保留底板。</summary>
+        internal static bool InvalidatesSceneCache(DashboardRefreshMode mode)
+        {
+            return mode == DashboardRefreshMode.Full;
+        }
+    }
+
+    /// <summary>
+    /// 局部刷新区域的像素几何。与绘制代码共用 LayoutFrame 口径,
+    /// 保证 DPI / 窗口尺寸变化时不会刷到错误位置。
+    /// </summary>
+    internal static class DashboardLiveRegions
+    {
+        /// <summary>右上角日期时钟(局部刷新,不含任何页面正文)。</summary>
+        internal static Rectangle Clock(int clientWidth, int clientHeight, float scale, bool residentArt)
+        {
+            float s = LayoutFrame.Sanitize(scale);
+            float right = LayoutFrame.FrameRight(clientWidth, s);
+            // Resident 主题的时钟整体平移(-398,-52),区域必须跟着走,否则局部刷新刷错位置。
+            float dx = residentArt ? -398f : 0f;
+            float dy = residentArt ? -52f : 0f;
+            return ToPixels(new RectangleF(right - 212f + dx, 66f + dy, 226f, 52f), s);
+        }
+
+        /// <summary>页脚状态行(总览页含「本段 / 峰值 APM / 实时键」)。</summary>
+        internal static Rectangle Footer(int clientWidth, int clientHeight, float scale)
+        {
+            float s = LayoutFrame.Sanitize(scale);
+            float right = LayoutFrame.FrameRight(clientWidth, s);
+            float frameH = LayoutFrame.Height(clientHeight, s);
+            float width = Math.Max(240f, right - 640f) + 20f;
+            if (width > right - 190f) width = right - 190f;
+            if (width < 1f) width = 1f;
+            return ToPixels(new RectangleF(190f, frameH - 48f, width, 38f), s);
+        }
+
+        /// <summary>总览第二行四张实时数字卡(有效时长 / 连续段 / 速率 / APM)。</summary>
+        internal static Rectangle OverviewLive(int clientWidth, int clientHeight, float scale)
+        {
+            float s = LayoutFrame.Sanitize(scale);
+            float cw = LayoutFrame.Cw(clientWidth, s);
+            // 总览卡片在内容坐标系(TranslateTransform(ContentX, ContentY))里绘制,
+            // 失效矩形必须换回窗口像素,否则会刷到页眉/侧栏的错误位置。
+            return ToPixels(new RectangleF(
+                LayoutFrame.ContentX + 24f - 6f,
+                LayoutFrame.ContentY + 98f + 104f - 4f,
+                cw + 12f, 88f + 8f), s);
+        }
+
+        /// <summary>实时详情卡(仅当 _detailLive 为真时使用)。</summary>
+        internal static Rectangle DetailCard(int clientWidth, int clientHeight, float scale)
+        {
+            float s = LayoutFrame.Sanitize(scale);
+            float cw = LayoutFrame.Cw(clientWidth, s);
+            return ToPixels(new RectangleF(
+                LayoutFrame.ContentX + 24f - 8f,
+                LayoutFrame.ContentY + 94f - 6f,
+                cw + 16f, 558f + 12f), s);
+        }
+
+        private static Rectangle ToPixels(RectangleF rect, float scale)
+        {
+            Rectangle result = Rectangle.Round(new RectangleF(
+                rect.X * scale, rect.Y * scale, rect.Width * scale, rect.Height * scale));
+            if (result.Width < 1) result.Width = 1;
+            if (result.Height < 1) result.Height = 1;
+            return result;
+        }
+    }
+
+    /// <summary>悬停位置帧门控:首个位置立即放行,帧间只保留最新位置并在 16ms 到期时补发。</summary>
+    internal sealed class HoverMoveFrameGate
+    {
+        internal const int FrameIntervalMilliseconds = 16;
+        private readonly long _frequency;
+        private readonly long _intervalTicks;
+        private long _lastDispatchTicks;
+        private bool _hasDispatched;
+        private bool _hasPending;
+        private Point _latest;
+
+        internal HoverMoveFrameGate() : this(System.Diagnostics.Stopwatch.Frequency) { }
+
+        internal HoverMoveFrameGate(long frequency)
+        {
+            _frequency = Math.Max(1, frequency);
+            _intervalTicks = Math.Max(1, (_frequency * FrameIntervalMilliseconds + 999) / 1000);
+        }
+
+        internal bool HasPending { get { return _hasPending; } }
+
+        internal bool Offer(Point point, long nowTicks, out Point ready)
+        {
+            if (Due(nowTicks))
+            {
+                _hasPending = false;
+                _latest = point;
+                MarkDispatched(nowTicks);
+                ready = point;
+                return true;
+            }
+            _latest = point;
+            _hasPending = true;
+            ready = Point.Empty;
+            return false;
+        }
+
+        internal bool TryFlush(long nowTicks, out Point ready)
+        {
+            if (!_hasPending || !Due(nowTicks))
+            {
+                ready = Point.Empty;
+                return false;
+            }
+            ready = _latest;
+            _hasPending = false;
+            MarkDispatched(nowTicks);
+            return true;
+        }
+
+        internal int RemainingMilliseconds(long nowTicks)
+        {
+            if (!_hasDispatched) return 0;
+            long elapsed = Math.Max(0, nowTicks - _lastDispatchTicks);
+            long remaining = _intervalTicks - elapsed;
+            if (remaining <= 0) return 0;
+            long milliseconds = (remaining * 1000 + _frequency - 1) / _frequency;
+            return (int)Math.Max(1, Math.Min(int.MaxValue, milliseconds));
+        }
+
+        internal void Cancel()
+        {
+            _hasPending = false;
+            _hasDispatched = false;
+            _lastDispatchTicks = 0;
+            _latest = Point.Empty;
+        }
+
+        private bool Due(long nowTicks)
+        {
+            return !_hasDispatched || nowTicks - _lastDispatchTicks >= _intervalTicks;
+        }
+
+        private void MarkDispatched(long nowTicks)
+        {
+            _lastDispatchTicks = nowTicks;
+            _hasDispatched = true;
+        }
+    }
+
     /// <summary>格式化与分析查询辅助。</summary>
     internal static class Analysis
     {
@@ -401,7 +605,16 @@ namespace KeyMouseStats
         private Font _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill;
         private System.Windows.Forms.Timer _timer;
         private readonly System.Windows.Forms.Timer _hoverPaintTimer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer _mouseMoveTimer = new System.Windows.Forms.Timer();
+        private readonly HoverMoveFrameGate _hoverMoveGate = new HoverMoveFrameGate();
         private Point _mouse;
+        private RectangleF _trendHoverRect = RectangleF.Empty;
+        private float _trendHoverLeft, _trendHoverRight;
+        private int _trendHoverCount;
+        private RectangleF _hourlyTrendHoverRect = RectangleF.Empty;
+        private float _hourlyTrendHoverLeft, _hourlyTrendHoverRight;
+        private readonly TextHoverSpatialIndex _keyboardHoverIndex = new TextHoverSpatialIndex();
+        private readonly TextHoverSpatialIndex _segmentHoverIndex = new TextHoverSpatialIndex();
         // 1.8.0:动效状态。_paintedTab 用来发现换页,_lastFrameMs 用来给下一帧定间隔。
         private TabId _paintedTab;
         private double _lastFrameMs;
@@ -428,6 +641,19 @@ namespace KeyMouseStats
         private string _paintedCustomTheme;
         /// <summary>1.8.0:最近一次绘制时悬停元素的明细文字,Ctrl+C 优先复制它。</summary>
         internal string _hoverDetail = "";
+
+        // ---- 脏标记刷新(性能加固) ----------------------------------------------
+        // 定时器不再无条件整窗重绘:只有数据版本变化才失效场景缓存;
+        // 秒变化只轮换一个局部区域(时钟/总览实时指标/总览页脚)。
+        private long _seenDataRevision;
+        private int _seenRefreshSecond;
+        private int _refreshPhase;
+        private long _fullRefreshCount, _localRefreshCount;
+        private long _fullPaintCount, _partialPaintCount;
+        internal long FullRefreshCount { get { return System.Threading.Interlocked.Read(ref _fullRefreshCount); } }
+        internal long LocalRefreshCount { get { return System.Threading.Interlocked.Read(ref _localRefreshCount); } }
+        internal long FullPaintCount { get { return System.Threading.Interlocked.Read(ref _fullPaintCount); } }
+        internal long PartialPaintCount { get { return System.Threading.Interlocked.Read(ref _partialPaintCount); } }
 
         /// <summary>进入下一层:记录面包屑文案。</summary>
         private void PushCrumb(string label)
@@ -528,20 +754,10 @@ namespace KeyMouseStats
 
             _timer = new System.Windows.Forms.Timer();
             _timer.Interval = 1000;
-            _timer.Tick += delegate
-            {
-                if (!Visible || WindowState == FormWindowState.Minimized) return;
-                HeartbeatMotion();          // 释键/恢复窗口后 1 s 内解除全局暂停,从原进度续接
-                ClearHoverCache();
-                FitToCurrentScreen();
-                if (_detailVisual != null)
-                {
-                    if (_detailLive) Invalidate();
-                    return;
-                }
-                PrepareActivePage(false);
-                Invalidate();
-            };
+            _timer.Tick += delegate { RefreshFromTimer(); };
+            _seenDataRevision = StatsRevision.Value;
+            _seenRefreshSecond = DateTime.Now.Second;
+
             _hoverPaintTimer.Interval=40;
             // 1.8.0:同一个定时器兼顾悬停重绘与动效帧;动效结束后完全停表(见 Motion.cs)。
             _hoverPaintTimer.Tick+=delegate
@@ -575,6 +791,85 @@ namespace KeyMouseStats
                     else {_loadingFrame++;Invalidate(Rectangle.Round(new RectangleF((200)*_s,(BH-42)*_s,270*_s,32*_s)));}
                 }
             };
+            // Trailing-edge one-shot: merge high-rate messages to the latest point, without delaying the leading edge.
+            _mouseMoveTimer.Interval = HoverMoveFrameGate.FrameIntervalMilliseconds;
+            _mouseMoveTimer.Tick += delegate
+            {
+                _mouseMoveTimer.Stop();
+                if (IsDisposed) return;
+                Point latest;
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (!_hoverMoveGate.TryFlush(now, out latest))
+                {
+                    if (_hoverMoveGate.HasPending)
+                    {
+                        _mouseMoveTimer.Interval = _hoverMoveGate.RemainingMilliseconds(now);
+                        _mouseMoveTimer.Start();
+                    }
+                    return;
+                }
+                ProcessMouseMove(_mouse, latest);
+            };
+
+        }
+
+        /// <summary>
+        /// 1 秒刷新入口。只做三件事:采样心跳、读一次数据版本、按脏标记决定是否重绘。
+        /// 没有任何「无条件 ClearHoverCache + Invalidate」路径。
+        /// </summary>
+        private void RefreshFromTimer()
+        {
+            if (!Visible || WindowState == FormWindowState.Minimized) return;
+            HeartbeatMotion();          // 释键/恢复窗口后 1 s 内解除全局暂停,从原进度续接
+            FitToCurrentScreen();       // 只在真正越界/换屏时改尺寸;不改就不触发重绘
+
+            DateTime now = DateTime.Now;
+            long revision = StatsRevision.Value;
+            int second = now.Second;
+            DashboardRefreshMode mode = DashboardRefreshPlanner.Decide(
+                revision, _seenDataRevision, second, _seenRefreshSecond,
+                _tab == TabId.Overview, _detailVisual != null, _detailLive, _refreshPhase);
+            _seenDataRevision = revision;
+            _seenRefreshSecond = second;
+            _refreshPhase++;
+            ApplyRefreshMode(mode);
+        }
+
+        /// <summary>执行刷新决策。局部模式保留场景缓存,只有 Full 才销毁底板。</summary>
+        private void ApplyRefreshMode(DashboardRefreshMode mode)
+        {
+            if (mode == DashboardRefreshMode.None) return;
+            if (mode == DashboardRefreshMode.Full)
+            {
+                PrepareActivePage(false);
+                ClearHoverCache();
+                _sceneCacheValid = false;
+                System.Threading.Interlocked.Increment(ref _fullRefreshCount);
+                Invalidate();
+                return;
+            }
+
+            Rectangle region;
+            switch (mode)
+            {
+                case DashboardRefreshMode.DetailOnly:
+                    if (_detailVisual == null) return;
+                    _detailCacheAt = DateTime.MinValue;
+                    region = DashboardLiveRegions.DetailCard(ClientSize.Width, ClientSize.Height, _s);
+                    break;
+                case DashboardRefreshMode.OverviewLive:
+                    region = DashboardLiveRegions.OverviewLive(ClientSize.Width, ClientSize.Height, _s);
+                    break;
+                case DashboardRefreshMode.FooterLive:
+                    region = DashboardLiveRegions.Footer(ClientSize.Width, ClientSize.Height, _s);
+                    break;
+                default:
+                    region = DashboardLiveRegions.Clock(ClientSize.Width, ClientSize.Height, _s, ResidentArt.Active);
+                    break;
+            }
+            System.Threading.Interlocked.Increment(ref _localRefreshCount);
+            // 局部 Invalidate:绝不触碰 _sceneCacheValid,也不清悬停缓存。
+            Invalidate(region);
         }
 
         private float S(float v) { return v * _s; }
@@ -901,10 +1196,11 @@ namespace KeyMouseStats
             if (stale)
             {
                 if (_detailCache != null) _detailCache.Dispose();
-                _detailCache = new Bitmap(cw, ch);
+                _detailCache = new Bitmap(cw, ch, PixelFormat.Format32bppPArgb);
                 _detailVisual.Size = new Size(Math.Max(1, (int)Math.Round(area.Width / fit * renderScale)), ch);
                 using (Graphics scratch = Graphics.FromImage(_detailCache))
                 {
+                    scratch.Clear(Color.FromArgb(255, Ccard));
                     scratch.SmoothingMode = SmoothingMode.AntiAlias;
                     scratch.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                     RenderDetailVisual(_detailVisual, scratch, renderScale);
@@ -1054,6 +1350,7 @@ namespace KeyMouseStats
             _timer.Stop();
             _timer.Dispose();
             _hoverPaintTimer.Stop();_hoverPaintTimer.Dispose();
+            _mouseMoveTimer.Stop();_mouseMoveTimer.Dispose();
             if(_keyboardPlate!=null){_keyboardPlate.Dispose();_keyboardPlate=null;}
             if(_clickPlate!=null){_clickPlate.Dispose();_clickPlate=null;}
             if(_clickScreenMenu!=null){_clickScreenMenu.Dispose();_clickScreenMenu=null;}
@@ -1715,17 +2012,44 @@ namespace KeyMouseStats
         {
             base.OnMouseMove(e);
             HeartbeatMotion();          // 鼠标一动就重新采样暂停条件,释键后立刻续接
-            Point previousMouse=_mouse;
-            _mouse = e.Location;
             if (_timelineDrag.Active)
             {
+                _mouseMoveTimer.Stop();
+                _hoverMoveGate.Cancel();
                 PointF tp = ToContent(e.Location);
+                _mouse = e.Location;
                 if (_timelineDrag.Drag(tp.X, tp.Y)) Invalidate();
                 return;
             }
+            Point ready;
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_hoverMoveGate.Offer(e.Location, now, out ready))
+            {
+                _mouseMoveTimer.Stop();
+                ProcessMouseMove(_mouse, ready);
+            }
+            else if (!_mouseMoveTimer.Enabled)
+            {
+                _mouseMoveTimer.Interval = _hoverMoveGate.RemainingMilliseconds(now);
+                _mouseMoveTimer.Start();
+            }
+        }
+
+        private void ProcessMouseMove(Point previousMouse, Point currentMouse)
+        {
+            if (currentMouse == _mouse) return;
+            _mouse = currentMouse;
+            if (_tab == TabId.Keys && _keyView == 2)
+            {
+                PointF old = ToContent(previousMouse), next = ToContent(currentMouse);
+                int oldKey = _keyboardHoverIndex.Hit(old, false);
+                if (oldKey >= 0 && oldKey == _keyboardHoverIndex.Hit(next, false)) return;
+            }
             int h = ComputeHover();
+            int previousGridHover = _clickGridHover;
+            int previousCellHover = _clickCellHover;
             _hover = h;
-            PointF p = ToBase(_mouse);
+            PointF p = ToBase(currentMouse);
             PointF content = ToContent(p);
             // 字符内容页的悬停靠自己登记的元素表(图表柱、排行行),与趋势/时段页的索引式悬停不同。
             if (_tab == TabId.Text) UpdateTextHover(false);
@@ -1740,6 +2064,8 @@ namespace KeyMouseStats
                 for (int i = 0; i < _clickGridRects.Count; i++)
                     if (_clickGridRects[i].Contains(content)) { gridHover = i; break; }
                 if (gridHover != _clickGridHover) _clickGridHover = gridHover;
+                int cellHover = _clickActionView ? -1 : ClickCellHoverAt(content);
+                if (cellHover != _clickCellHover) _clickCellHover = cellHover;
             }
             bool clickable = Hit(_closeRect, p) || Hit(_maxRect, p) || Hit(_exportRect, p) || (_tab==TabId.Trend&&!_trendHourly&&h>=0);
             if (_tab == TabId.Overview)
@@ -1756,7 +2082,7 @@ namespace KeyMouseStats
                 foreach (RectangleF r in _overviewTiles) clickable |= Hit(r, content);
             if (_tab == TabId.Keys && _keyView == 2)
             {
-                for (int i = 0; i < _keyboardHoverRects.Count; i++) clickable |= Hit(_keyboardHoverRects[i], content);
+                clickable |= _keyboardHoverIndex.Hit(content, false) >= 0;
             }
             foreach (RectangleF r in _tabRects) clickable |= Hit(r, p);
             foreach (RectangleF r in _themeRects) clickable |= Hit(r, p);
@@ -1771,12 +2097,17 @@ namespace KeyMouseStats
                 foreach (RectangleF r in _appCategoryRects) clickable |= Hit(r, content);
             }
             if (_tab == TabId.Insights)
-                foreach (RectangleF r in _insightDates.Keys) clickable |= Hit(r, content);
+            {
+                DateTime insightDate;
+                RectangleF insightRect;
+                clickable |= InsightDateAt(content, out insightDate, out insightRect);
+            }
             Cursor = clickable ? Cursors.Hand : Cursors.Default;
             if(_tab==TabId.Keys && _keyView == 2)
             {
-                PointF old=ToContent(previousMouse),next=ToContent(_mouse);
-                foreach(RectangleF key in _keyboardHoverRects)if(key.Contains(old)&&key.Contains(next))return;
+                PointF old=ToContent(previousMouse),next=ToContent(currentMouse);
+                int oldKey = _keyboardHoverIndex.Hit(old, false);
+                if (oldKey >= 0 && oldKey == _keyboardHoverIndex.Hit(next, false)) return;
             }
             // 3.0 去抖:鼠标在卡片空白处滑动时,悬停签名不变就不要再请求整帧重绘
             // (2K 下每次重绘 ≈ 30ms)。签名只取「真正影响画面」的几项。
@@ -1787,18 +2118,23 @@ namespace KeyMouseStats
                 bool fullFrame = Motion.Active || Motion.AnyChaseMoving(0.4, "ov-");
                 if (fullFrame)
                 {
-                    if (!_hoverPaintTimer.Enabled) _hoverPaintTimer.Start();
+                    // A changed target is visible immediately; the frame timer remains for animated content.
+                    Invalidate();
+                    if (!_hoverPaintTimer.Enabled)
+                    {
+                        _hoverPaintTimer.Interval = HoverMoveFrameGate.FrameIntervalMilliseconds;
+                        _hoverPaintTimer.Start();
+                    }
                 }
                 else
                 {
                     if (_hoverPaintTimer.Enabled) _hoverPaintTimer.Stop();
-                    Rectangle dirty = HoverDirtyRect(previousMouse, _mouse);
+                    Rectangle dirty = HoverDirtyRect(previousMouse, currentMouse, previousGridHover, previousCellHover);
                     if (dirty.Width > 0 && dirty.Height > 0)
                     {
                         _hoverCacheDirty = _hoverCacheDirty.IsEmpty ? dirty : Rectangle.Union(_hoverCacheDirty, dirty);
                         _hoverCacheFrame = true;
-                        // 整窗失效保证双缓冲后台缓冲区完整;OnPaint 只把底板整窗贴回并增量更新脏区。
-                        Invalidate();
+                        Invalidate(dirty);
                     }
                 }
             }
@@ -1815,7 +2151,9 @@ namespace KeyMouseStats
             int theme = HitIndex(_themeRects, p);
             int header = Hit(_closeRect, p) ? 1 : Hit(_maxRect, p) ? 2 : Hit(_exportRect, p) ? 3 : 0;
             int tile = _tab == TabId.Overview ? HitIndex(_overviewTiles, content) + 1 : 0;
-            int key = _tab == TabId.Keys && _keyView == 2 ? HitIndex(_keyboardHoverRects, content) + 1 : 0;
+            int hourlyTrend = _tab == TabId.Trend && _trendHourly ? HourlyTrendHoverAt(content) + 1 : 0;
+            int hourMatrix = _tab == TabId.Hours && _hourView == 1 ? HourMatrixHoverAt(content) + 1 : 0;
+            int key = _tab == TabId.Keys && _keyView == 2 ? _keyboardHoverIndex.Hit(content, false) + 1 : 0;
             int day = _tab == TabId.Day ? HitIndex(_dayHoverRects, content) + 1 : 0;
             int app = 0;
             if (_tab == TabId.Apps)
@@ -1826,25 +2164,23 @@ namespace KeyMouseStats
                 if (app == 0) app = HitIndex(_appCategoryRects, content) + 3000;
             }
             int insight = 0;
-            if (_tab == TabId.Insights)
-            {
-                int index = 0;
-                foreach (KeyValuePair<RectangleF, DateTime> cell in _insightDates)
-                {
-                    if (cell.Key.Contains(content)) { insight = index + 1; break; }
-                    index++;
-                }
-            }
+            DateTime insightDate;
+            RectangleF insightRect;
+            if (_tab == TabId.Insights && InsightDateAt(content, out insightDate, out insightRect))
+                insight = (int)(insightDate.Date.Ticks / TimeSpan.TicksPerDay) + 1;
             int sig = clickable ? 7 : 3;
             sig = sig * 31 + _hover;
             sig = sig * 31 + chip;
             sig = sig * 31 + _distributionHoverSlice;
             sig = sig * 31 + _clickGridHover;
+            sig = sig * 31 + _clickCellHover;
             sig = sig * 31 + (_mouseActionInfoHover ? 1 : 0);
             sig = sig * 31 + tab;
             sig = sig * 31 + theme;
             sig = sig * 31 + header;
             sig = sig * 31 + tile;
+            sig = sig * 31 + hourlyTrend;
+            sig = sig * 31 + hourMatrix;
             sig = sig * 31 + key;
             sig = sig * 31 + day;
             sig = sig * 31 + app;
@@ -1852,6 +2188,14 @@ namespace KeyMouseStats
             sig = sig * 31 + _textHoverKind;
             sig = sig * 31 + _textHoverIndex;
             sig = sig * 31 + (_customThemeHover ? 1 : 0);
+            // Pointer-following cards must track position even when the hovered data bucket is unchanged.
+            if ((_tab == TabId.Text && _textHoverKind >= 0)
+                || (_tab == TabId.Heat && !_clickActionView && _clickCellHover >= 0)
+                || (_tab == TabId.Hours && _hourView == 1 && hourMatrix > 0))
+            {
+                sig = sig * 31 + _mouse.X;
+                sig = sig * 31 + _mouse.Y;
+            }
             return sig;
         }
 
@@ -1867,8 +2211,34 @@ namespace KeyMouseStats
             return -1;
         }
 
-        /// <summary>P1-1:只重绘旧/新悬停元素及其邻域;复杂页保守退回内容区。</summary>
-        private Rectangle HoverDirtyRect(Point oldClient, Point newClient)
+        /// <summary>悬停目标查找只使用上一帧发布的图表几何。</summary>
+        private int HourlyTrendHoverAt(PointF point)
+        {
+            if (!_hourlyTrendHoverRect.Contains(point)) return -1;
+            float span = _hourlyTrendHoverRight - _hourlyTrendHoverLeft;
+            if (span <= 0) return -1;
+            return Math.Max(0, Math.Min(23, (int)Math.Round((point.X - _hourlyTrendHoverLeft) / span * 23)));
+        }
+
+        private int HourMatrixHoverAt(PointF point)
+        {
+            RectangleF plot = new RectangleF(Cx, 188, Cw, 312);
+            if (!plot.Contains(point)) return -1;
+            float left = plot.X + 52, right = plot.Right - 16;
+            float top = plot.Y + 70, bottom = plot.Bottom - 30;
+            float cellWidth = (right - left) / 24f;
+            float cellHeight = (bottom - top) / 7f;
+            if (cellWidth <= 2 || cellHeight <= 2) return -1;
+            int column = (int)Math.Floor((point.X - left) / cellWidth);
+            int row = (int)Math.Floor((point.Y - top) / cellHeight);
+            if (column < 0 || column >= 24 || row < 0 || row >= 7) return -1;
+            RectangleF cell = new RectangleF(left + column * cellWidth + 1,
+                top + row * cellHeight + 1, Math.Max(2, cellWidth - 2), Math.Max(2, cellHeight - 2));
+            return cell.Contains(point) ? row * 24 + column : -1;
+        }
+
+        /// <summary>只重绘旧/新悬停元素、提示框及关联高亮区域。</summary>
+        private Rectangle HoverDirtyRect(Point oldClient, Point newClient, int oldGridHover, int oldCellHover)
         {
             float s = LayoutFrame.Sanitize(_s);
             if (s <= 0f) s = 1f;
@@ -1900,27 +2270,123 @@ namespace KeyMouseStats
             }
             else if (_tab == TabId.Trend && !_trendHourly)
             {
-                AddContentRectIfHit(ref union, new RectangleF(Cx, 150, Cw, 360), oldContent, newContent);
+                AddContentRectIfHit(ref union, _trendHoverRect, oldContent, newContent);
             }
             else if (_tab == TabId.Hours && _hourView != 2)
             {
-                AddContentRectIfHit(ref union, new RectangleF(Cx, 188, Cw, 312), oldContent, newContent);
+                AddContentRect(ref union, new RectangleF(Cx, 138, Cw, 438f + ElasticH));
+            }
+            else if (_tab == TabId.Heat && _clickActionView)
+            {
+                AddContentHit(ref union, _mouseActionInfoRect, oldContent, newContent);
+            }
+            else if (_tab == TabId.Heat)
+            {
+                // This card contains the screen projection, the 3×3-linked spotlight, and the pointer tooltip.
+                AddContentRect(ref union, new RectangleF(Cx, 138, Cw, 438f + ElasticH));
+                AddContentHits(ref union, _clickGridRects, oldContent, newContent);
+                if (oldGridHover >= 0 && oldGridHover < _clickGridRects.Count)
+                    AddContentRect(ref union, ClickGridProjectionRect(oldGridHover));
+                if (_clickGridHover >= 0 && _clickGridHover < _clickGridRects.Count)
+                    AddContentRect(ref union, ClickGridProjectionRect(_clickGridHover));
+                if (oldCellHover >= 0 && oldCellHover < _clickCellRects.Count)
+                    AddContentRect(ref union, _clickCellRects[oldCellHover]);
+                if (_clickCellHover >= 0 && _clickCellHover < _clickCellRects.Count)
+                    AddContentRect(ref union, _clickCellRects[_clickCellHover]);
+                int currentCell = ClickCellHoverAt(newContent);
+                if (currentCell >= 0 && currentCell < _clickCellRects.Count)
+                    AddContentRect(ref union, _clickCellRects[currentCell]);
+                AddClickHoverTip(ref union, oldClient);
+                AddClickHoverTip(ref union, newClient);
             }
             else if (_tab == TabId.Keys && _keyView == 2)
             {
-                AddContentHits(ref union, _keyboardHoverRects, oldContent, newContent);
+                // The hovered-key detail is rendered in a fixed strip below the keyboard plate.
+                AddContentRect(ref union, new RectangleF(Cx, 138, Cw, 438f + ElasticH));
+                int oldKey = _keyboardHoverIndex.Hit(oldContent, false);
+                int newKey = _keyboardHoverIndex.Hit(newContent, false);
+                if (oldKey >= 0 && oldKey < _keyboardHoverRects.Count) AddContentRect(ref union, _keyboardHoverRects[oldKey]);
+                if (newKey >= 0 && newKey < _keyboardHoverRects.Count) AddContentRect(ref union, _keyboardHoverRects[newKey]);
             }
-            else if ((_tab == TabId.Trend && _trendHourly) || (_tab == TabId.Hours && _hourView == 2)
-                || _tab == TabId.Apps || _tab == TabId.Text || _tab == TabId.Day || _tab == TabId.Heat || _tab == TabId.Insights || _tab == TabId.Keys)
+            else if (_tab == TabId.Text)
             {
-                // 这些页的悬停会带浮动明细/气泡,难以逐块枚举:保守重绘整个内容区,正确性优先。
-                union = Rectangle.Union(union, ContentRegionPx());
+                AddContentHits(ref union, _textBars, oldContent, newContent);
+                if (!_textTooltipRect.IsEmpty) AddContentRect(ref union, _textTooltipRect);
+                AddTextHoverTip(ref union, oldClient);
+                AddTextHoverTip(ref union, newClient);
+            }
+            else if (_tab == TabId.Day)
+            {
+                AddContentRect(ref union, new RectangleF(Cx, Cy, Cw, Math.Max(1, PageBottom - Cy)));
+                AddContentHits(ref union, _dayHoverRects, oldContent, newContent);
+                AddPointerTip(ref union, oldClient, 420, 116);
+                AddPointerTip(ref union, newClient, 420, 116);
+            }
+            else if (_tab == TabId.Apps)
+            {
+                float cardTop, cardHeight, cardBottom;
+                AppCardFrame(out cardTop, out cardHeight, out cardBottom);
+                AddContentRect(ref union, new RectangleF(Cx, cardTop, Cw, Math.Max(cardHeight, cardBottom - cardTop)));
+                AddContentHits(ref union, _appRowRects, oldContent, newContent);
+                AddContentHits(ref union, _appEditRects, oldContent, newContent);
+                AddContentHits(ref union, _appCompareRects, oldContent, newContent);
+                AddContentHits(ref union, _appCategoryRects, oldContent, newContent);
+                AddPointerTip(ref union, oldClient, 420, 120);
+                AddPointerTip(ref union, newClient, 420, 120);
+            }
+            else if (_tab == TabId.Insights)
+            {
+                AddInsightDateHits(ref union, oldContent, newContent);
+                // Calendar/week hover also changes a fixed detail line away from the hovered cell.
+                AddContentRect(ref union, new RectangleF(Cx, 145, Cw, Math.Max(1, PageBottom - 145)));
+                AddContentHits(ref union, _segmentBars, oldContent, newContent);
+                AddPointerTip(ref union, oldClient, 420, 120);
+                AddPointerTip(ref union, newClient, 420, 120);
+            }
+            else if ((_tab == TabId.Trend && _trendHourly) || (_tab == TabId.Hours && _hourView == 2))
+            {
+                AddContentHits(ref union, _segmentBars, oldContent, newContent);
+                AddPointerTip(ref union, oldClient, 420, 120);
+                AddPointerTip(ref union, newClient, 420, 120);
             }
 
             if (union.IsEmpty) return Rectangle.Empty;
             union.Inflate(10, 10);
             union.Intersect(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
             return union;
+        }
+
+        private RectangleF ClickGridProjectionRect(int index)
+        {
+            return index >= 0 && index < _clickGridProjectedRects.Count
+                ? _clickGridProjectedRects[index] : RectangleF.Empty;
+        }
+
+        private void AddPointerTip(ref Rectangle union, Point client, float width, float height)
+        {
+            float s = LayoutFrame.Sanitize(_s);
+            PointF p = new PointF(client.X / s - ContentX, client.Y / s - ContentY);
+            // Floating cards may flip to either side of the pointer or move above it near an edge.
+            AddContentRect(ref union, new RectangleF(p.X - width - 16, p.Y - height - 16,
+                width * 2 + 32, height * 2 + 32));
+        }
+
+        private void AddClickHoverTip(ref Rectangle union, Point client)
+        {
+            AddPointerTip(ref union, client, 520, 64);
+        }
+
+        private void AddTextHoverTip(ref Rectangle union, Point client)
+        {
+            AddPointerTip(ref union, client, Math.Min(620, Cw), 84);
+        }
+
+        private void AddInsightDateHits(ref Rectangle union, PointF oldPoint, PointF newPoint)
+        {
+            DateTime date;
+            RectangleF rect;
+            if (InsightDateAt(oldPoint, out date, out rect)) AddContentRect(ref union, rect);
+            if (InsightDateAt(newPoint, out date, out rect)) AddContentRect(ref union, rect);
         }
 
         private void AddContentHit(ref Rectangle union, RectangleF rect, PointF oldPoint, PointF newPoint)
@@ -1974,11 +2440,21 @@ namespace KeyMouseStats
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            _mouseMoveTimer.Stop();
+            _hoverMoveGate.Cancel();
             ClearHoverCache();
             _mouse = new Point(-100, -100);
             _hover = -1;
             _distributionHoverSlice = -1;
+            _clickGridHover = -1;
+            _clickCellHover = -1;
             _mouseActionInfoHover = false;
+            _customThemeHover = false;
+            _textHoverKind = -1;
+            _textHoverIndex = -1;
+            _textHoverText = "";
+            _hoverDetail = "";
+            _hoverSignature = -1;
             Cursor = Cursors.Default;
             Invalidate();
         }
@@ -1988,15 +2464,12 @@ namespace KeyMouseStats
             PointF p = MouseContent();
             if (_tab == TabId.Trend)
             {
-                RectangleF r = new RectangleF(Cx, 150, Cw, 360);
-                if (r.Contains(p))
+                if (_trendHoverRect.Contains(p))
                 {
-                    List<AnalysisPt> pts = TrendPoints();
-                    if (pts.Count == 0) return -1;
-                    float left = Cx + 56, right = Cx + Cw - 16;
-                    float step = pts.Count > 1 ? (right - left) / (pts.Count - 1) : 0;
-                    int idx = step > 0 ? (int)Math.Round((p.X - left) / step) : 0;
-                    if (idx >= 0 && idx < pts.Count) return idx;
+                    if (_trendHoverCount == 0) return -1;
+                    float step = _trendHoverCount > 1 ? (_trendHoverRight - _trendHoverLeft) / (_trendHoverCount - 1) : 0;
+                    int idx = step > 0 ? (int)Math.Round((p.X - _trendHoverLeft) / step) : 0;
+                    if (idx >= 0 && idx < _trendHoverCount) return idx;
                 }
             }
             else if (_tab == TabId.Hours)
@@ -2004,9 +2477,7 @@ namespace KeyMouseStats
                 // 连续段:柱块代表"段"而不是"小时",按上一帧登记的可命中矩形定位到具体那一段。
                 if (_hourView == 2)
                 {
-                    for (int i = _segmentBars.Count - 1; i >= 0; i--)
-                        if (_segmentBars[i].Contains(p)) return i;
-                    return -1;
+                    return _segmentHoverIndex.Hit(p, true);
                 }
                 RectangleF r = new RectangleF(Cx, 188, Cw, 312);
                 if (r.Contains(p))
@@ -2104,12 +2575,6 @@ namespace KeyMouseStats
         protected override void OnPaint(PaintEventArgs e)
         {
             if(!_loadingTimer.Enabled && Visible)_loadingTimer.Start();
-            Rectangle loader=Rectangle.Round(new RectangleF((200)*_s,(BH-42)*_s,270*_s,32*_s));
-            if(_loaderVisible && loader.Contains(e.ClipRectangle))
-            {
-                _sceneCacheValid=false;
-                e.Graphics.ScaleTransform(_s,_s);PaintLoading(e.Graphics);return;
-            }
             System.Diagnostics.Stopwatch renderWatch=System.Diagnostics.Stopwatch.StartNew();
             Motion.Live = Visible;
             bool themeChanged = _paintedTheme >= 0 && _paintedTheme != Store.ThemeId;
@@ -2119,67 +2584,62 @@ namespace KeyMouseStats
             ThemeFadeTick();
 
             Rectangle clip = e.ClipRectangle;
+            Rectangle sceneBounds = new Rectangle(Point.Empty, ClientSize);
             bool sizeChanged = _sceneCache != null && (_sceneCache.Width != ClientSize.Width || _sceneCache.Height != ClientSize.Height);
             bool needsFull = _tab != _paintedTab || themeChanged || customChanged || sizeChanged;
-            bool full = needsFull || IsFullSceneClip(clip);
-            if (needsFull && !IsFullSceneClip(clip))
+            bool fullClip = IsFullSceneClip(clip);
+            bool hoverOnly = _hoverCacheFrame && !needsFull && !_hoverCacheDirty.IsEmpty;
+            bool rebuild = needsFull || !_sceneCacheValid || (fullClip && !hoverOnly);
+            if (EnsureSceneCache())
             {
-                // 逻辑状态整体变了,但系统只给了局部脏区:先请求整窗,下一帧再画,避免缓存/屏幕半新半旧。
-                Invalidate();
-                return;
-            }
-            if (full)
-            {
-                bool hoverBlit = _hoverCacheFrame && !needsFull && !_hoverCacheDirty.IsEmpty && EnsureSceneCache();
-                if (hoverBlit)
-                {
-                    Graphics cacheGraphics = _sceneCacheGraphics;
-                    cacheGraphics.ResetTransform();
-                    cacheGraphics.ResetClip();
-                    if (!_sceneCacheValid)
-                    {
-                        PaintScene(cacheGraphics, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), true);
-                        _sceneCacheValid = true;
-                    }
-                    else
-                    {
-                        cacheGraphics.SetClip(_hoverCacheDirty);
-                        PaintScene(cacheGraphics, _hoverCacheDirty, false);
-                    }
-                    BlitScene(e.Graphics, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
-                }
-                else
-                {
-                    PaintScene(e.Graphics, clip, true);
-                    _sceneCacheValid = false;
-                }
-                _hoverCacheFrame = false;
-                _hoverCacheDirty = Rectangle.Empty;
-            }
-            else if (EnsureSceneCache())
-            {
+                // EnsureSceneCache may have allocated a fresh bitmap. A full rebuild owns its
+                // Graphics and must never inherit the window's update region or an old cache clip.
+                rebuild |= !_sceneCacheValid;
                 Graphics cacheGraphics = _sceneCacheGraphics;
                 cacheGraphics.ResetTransform();
                 cacheGraphics.ResetClip();
-                if (!_sceneCacheValid)
+                GraphicsState cacheState = cacheGraphics.Save();
+                try
                 {
-                    PaintScene(cacheGraphics, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), true);
+                    cacheGraphics.CompositingMode = CompositingMode.SourceOver;
+                    if (rebuild)
+                    {
+                        _sceneCacheValid = false;
+                        PaintScene(cacheGraphics, sceneBounds, true);
+                        System.Threading.Interlocked.Increment(ref _fullPaintCount);
+                    }
+                    else
+                    {
+                        // Only an already complete opaque scene may receive clipped updates.
+                        // Preserve holes/disjoint invalidations, not just their bounding rectangle.
+                        Rectangle dirty = fullClip && hoverOnly ? _hoverCacheDirty : clip;
+                        cacheGraphics.SetClip(dirty);
+                        using (Region region = e.Graphics.Clip)
+                            cacheGraphics.SetClip(region, CombineMode.Intersect);
+                        PaintScene(cacheGraphics, dirty, false);
+                        System.Threading.Interlocked.Increment(ref _partialPaintCount);
+                    }
                     _sceneCacheValid = true;
                 }
-                else
+                finally
                 {
-                    cacheGraphics.SetClip(clip);
-                    PaintScene(cacheGraphics, clip, false);
+                    cacheGraphics.Restore(cacheState);
                 }
-                // WinForms 的双缓冲后台缓冲区不保证跨帧保留:只贴脏区会让其余区域在整帧提交时闪空。
-                // 底板本身是完整的,这里整窗贴回;绘制成本仍然只花在脏区上。
-                BlitScene(e.Graphics, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+                // WM_PAINT commits the actual update region. Never reset that clip and expose
+                // unpainted portions of WinForms' temporary double buffer.
+                BlitScene(e.Graphics, clip);
             }
             else
             {
-                PaintScene(e.Graphics, clip, false);
+                GraphicsState state = e.Graphics.Save();
+                try { PaintScene(e.Graphics, clip, false); }
+                finally { e.Graphics.Restore(state); }
                 _sceneCacheValid = false;
             }
+            ClearHoverCache();
+            // Paint the current dirty region immediately even after a theme/page change. Returning
+            // without painting would submit an empty (black) opaque double buffer for this frame.
+            if (needsFull && !fullClip) Invalidate();
 
             renderWatch.Stop();
             _lastFrameMs = renderWatch.Elapsed.TotalMilliseconds;
@@ -2199,10 +2659,11 @@ namespace KeyMouseStats
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.ScaleTransform(_s, _s);
-            if (whole) g.Clear(Cbg);
+            Color backgroundColor = Color.FromArgb(255, Cbg);
+            if (whole) g.Clear(backgroundColor);
             else
             {
-                using (SolidBrush background = new SolidBrush(Cbg))
+                using (SolidBrush background = new SolidBrush(backgroundColor))
                     g.FillRectangle(background, 0, 0, ClientSize.Width / _s, ClientSize.Height / _s);
             }
             PaintThemeTexture(g);
@@ -2255,6 +2716,7 @@ namespace KeyMouseStats
             {
                 _sceneCache = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppPArgb);
                 _sceneCacheGraphics = Graphics.FromImage(_sceneCache);
+                _sceneCacheGraphics.Clear(Color.FromArgb(255, Cbg));
                 _sceneCacheValid = false;
                 return true;
             }
@@ -2278,12 +2740,16 @@ namespace KeyMouseStats
             Rectangle safe = Rectangle.Intersect(clip, new Rectangle(0, 0, _sceneCache.Width, _sceneCache.Height));
             if (safe.Width <= 0 || safe.Height <= 0) return;
             GraphicsState state = target.Save();
-            target.ResetTransform();
-            target.ResetClip();
-            target.InterpolationMode = InterpolationMode.NearestNeighbor;
-            target.PixelOffsetMode = PixelOffsetMode.None;
-            target.DrawImage(_sceneCache, safe, safe.X, safe.Y, safe.Width, safe.Height, GraphicsUnit.Pixel);
-            target.Restore(state);
+            try
+            {
+                target.ResetTransform();
+                target.PageUnit = GraphicsUnit.Pixel;
+                target.PageScale = 1f;
+                target.InterpolationMode = InterpolationMode.NearestNeighbor;
+                target.PixelOffsetMode = PixelOffsetMode.None;
+                target.DrawImage(_sceneCache, safe, safe.X, safe.Y, safe.Width, safe.Height, GraphicsUnit.Pixel);
+            }
+            finally { target.Restore(state); }
         }
         /// <summary>把当前页正文画到给定画布(内容坐标,调用前已 Translate)。</summary>
         private void PaintPageBody(Graphics g)
@@ -3649,7 +4115,14 @@ namespace KeyMouseStats
         {
             AppChip(g, 300, Cx + (_trendHourly ? 398 : 400), 98, _trendHourly ? 58 : 80, "按天", !_trendHourly);
             AppChip(g, 301, Cx + (_trendHourly ? 462 : 490), 98, _trendHourly ? 68 : 68, "按小时", _trendHourly);
-            if (_trendHourly) { PaintHourlyTrend(g); return; }
+            if (_trendHourly)
+            {
+                _trendHoverRect = RectangleF.Empty;
+                _trendHoverCount = 0;
+                PaintHourlyTrend(g);
+                return;
+            }
+            _hourlyTrendHoverRect = RectangleF.Empty;
             // 指标选择
             string[] metrics = { "击键", "点击", "滚轮", "鼠标路程" };
             float cx = Cx;
@@ -3894,6 +4367,8 @@ namespace KeyMouseStats
 
         private void PaintLineChart(Graphics g, RectangleF rect, List<AnalysisPt> pts)
         {
+            _trendHoverRect = rect;
+            _trendHoverCount = pts == null ? 0 : pts.Count;
             // 标题固定 4 字(与「分布」chip 不打架);鼠标路程的估算口径与单位挪到副标题行。
             PaintCard(g, rect.X, rect.Y, rect.Width, rect.Height,
                 _trendMetric == 3 ? "每日鼠标路程" :
@@ -3902,6 +4377,8 @@ namespace KeyMouseStats
             else if(_trendMetric==3)AppText(g,"估算 · 纵轴单位 m",_fSmall,Csub,new RectangleF(rect.X+190,rect.Y+12,400,22),false);
 
             float left = rect.X + 56, right = rect.X + rect.Width - 16;
+            _trendHoverLeft = left;
+            _trendHoverRight = right;
             float top = rect.Y + 44, bottom = rect.Y + rect.Height - 30;
             float ph = bottom - top, pw = right - left;
 
@@ -4402,6 +4879,7 @@ namespace KeyMouseStats
         private void PaintHourIntensity(Graphics g, DayRecord record)
         {
             _segmentBars.Clear();
+            _segmentHoverIndex.Build(_segmentBars);
             _hoverDetail = "";
             if (record == null)
             {
@@ -4485,6 +4963,7 @@ namespace KeyMouseStats
                 float hitW = Math.Max(w, 8f);
                 _segmentBars.Add(new RectangleF(x + w / 2 - hitW / 2, bottom - height, hitW, height));
             }
+            _segmentHoverIndex.Build(_segmentBars);
             if (record.Date == DateTime.Today)
             {
                 double seconds = (DateTime.Now - record.Date).TotalSeconds;

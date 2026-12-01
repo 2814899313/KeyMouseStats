@@ -51,8 +51,52 @@ namespace KeyMouseStats
         private int _calendarSpan = -1;   // 0 近3个月 1 近半年 2 全年,-1 按数据量自动
         private DateTime _insightDay = DateTime.Today;
         private readonly Dictionary<RectangleF, DateTime> _insightDates = new Dictionary<RectangleF, DateTime>();
+        private bool _insightCalendarGeometryValid, _insightWeekGeometryValid;
+        private DateTime _insightCalendarMonday, _insightCalendarFirst, _insightCalendarLast;
+        private float _insightCalendarX, _insightCalendarY, _insightCalendarCell, _insightCalendarGap;
+        private int _insightCalendarColumns;
+        private float _insightWeekRowTop, _insightWeekRowPitch, _insightWeekRowHeight;
         /// <summary>洞察页能回看的最早一天,与「本地记录 365 天」一致。</summary>
         internal const int InsightHistoryDays = 364;
+
+        /// <summary>直接按已发布的日历/周表几何命中,避免鼠标移动扫描全年矩形字典。</summary>
+        private bool InsightDateAt(PointF point, out DateTime date, out RectangleF rect)
+        {
+            date = DateTime.MinValue;
+            rect = RectangleF.Empty;
+            if (_insightView == 0 && _insightCalendarGeometryValid)
+            {
+                float pitch = _insightCalendarCell + _insightCalendarGap;
+                if (pitch <= 0 || point.X < _insightCalendarX || point.Y < _insightCalendarY) return false;
+                int column = (int)((point.X - _insightCalendarX) / pitch);
+                int row = (int)((point.Y - _insightCalendarY) / pitch);
+                if (column < 0 || column >= _insightCalendarColumns || row < 0 || row >= 7
+                    || point.X >= _insightCalendarX + column * pitch + _insightCalendarCell
+                    || point.Y >= _insightCalendarY + row * pitch + _insightCalendarCell) return false;
+                date = _insightCalendarMonday.AddDays(column * 7 + row);
+                if (date < _insightCalendarFirst || date > _insightCalendarLast) return false;
+                rect = new RectangleF(_insightCalendarX + column * pitch,
+                    _insightCalendarY + row * pitch, _insightCalendarCell, _insightCalendarCell);
+                return true;
+            }
+            if (_insightView == 2 && _insightWeekGeometryValid
+                && point.X >= Cx + 12 && point.X < Cx + Cw - 12)
+            {
+                // Weekly row rectangles are at least 22px tall and can overlap at compact sizes;
+                // a fixed seven-row probe preserves the original first-match behavior.
+                for (int row = 0; row < 7; row++)
+                {
+                    RectangleF candidate = new RectangleF(Cx + 12,
+                        _insightWeekRowTop + row * _insightWeekRowPitch,
+                        Cw - 24, _insightWeekRowHeight);
+                    if (!candidate.Contains(point)) continue;
+                    date = DateTime.Today.AddDays(row - 6);
+                    rect = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>这一天是否可翻。抽出来给按钮判禁用:边界处灰化且不登记命中区。</summary>
         internal bool CanStepInsight(int delta)
@@ -101,6 +145,8 @@ namespace KeyMouseStats
         private void PaintInsights(Graphics g)
         {
             _insightDates.Clear();
+            _insightCalendarGeometryValid = false;
+            _insightWeekGeometryValid = false;
             string[] names = { "年度日历", "会话时间轴", "七日节奏" };
             for (int i = 0; i < 3; i++) AppChip(g, 200 + i, Cx + i * 114, 98, 104, names[i], _insightView == i);
             // 报告入口已退役；使用洞察页只保留本地视图。
@@ -140,6 +186,15 @@ namespace KeyMouseStats
             float cardH = Math.Max(baseCardH, 85f + (7f * (cell + gap) - gap) + 80f);
             float gridX = Cx + Math.Max(42, (Cw - gridW) / 2);
             float gridY = 230;
+            _insightCalendarMonday = monday;
+            _insightCalendarFirst = first;
+            _insightCalendarLast = DateTime.Today;
+            _insightCalendarColumns = columns;
+            _insightCalendarX = gridX;
+            _insightCalendarY = gridY;
+            _insightCalendarCell = cell;
+            _insightCalendarGap = gap;
+            _insightCalendarGeometryValid = true;
 
             double maximum = 0, total = 0; int knownDays = 0, activeDays = 0, anomalies = 0;
             int bestStreak = 0, streak = 0, weekendKnown = 0, weekendActive = 0;
@@ -454,6 +509,10 @@ namespace KeyMouseStats
             if (pitch < 8f) pitch = 8f;
             float gridTop = 244f + Math.Max(0f, (gridBottom - 244f - 7f * pitch) * 0.5f);
             float rowShift = (pitch - 25f) * 0.5f;                      // 格距仍为 25 时恒为 0,基准逐像素不变
+            _insightWeekRowTop = gridTop;
+            _insightWeekRowPitch = pitch;
+            _insightWeekRowHeight = Math.Max(22f, pitch);
+            _insightWeekGeometryValid = true;
             for (int h = 0; h < 24; h += 3) InsightText(g, h.ToString("00"), gridX + h * pitch, gridTop - 31f, 30, _fAxis, Csub);
             DateTime[] weekDates = new DateTime[7];
             DayRecord[] weekDays = new DayRecord[7];

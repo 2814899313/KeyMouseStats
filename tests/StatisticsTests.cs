@@ -111,7 +111,7 @@ internal static class StatisticsTests
         finally
         {
             foreach (string name in new string[] { "stats.txt", "stats.txt.tmp", "stats.txt.bak" }) if (File.Exists(Path.Combine(directory, name))) File.Delete(Path.Combine(directory, name));
-            Directory.Delete(directory);
+            Directory.Delete(directory, true);
         }
         Console.WriteLine("PASS: " + checks + " statistical and telemetry checks");
     }
