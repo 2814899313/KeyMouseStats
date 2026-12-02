@@ -86,7 +86,7 @@ internal static class TrendRender
                 form.ClientSize = new Size(1072, 724);
                 object trend = Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 1);
                 SetField(form, "_tab", trend);
-                SetField(form, "_trendRange", 14);
+                SetField(form, "_trendRange", 1);
                 SetField(form, "_trendMetric", 0);
                 Render(form, "trend-partial", 1f);
 
@@ -102,9 +102,9 @@ internal static class TrendRender
                 Render(form, "trend-partial-150", 1.5f);
 
                 // 近 30 天:左边一整段没有记录的日期都应变成灰带。
-                SetField(form, "_trendRange", 30);
+                SetField(form, "_trendRange", 2);
                 Render(form, "trend-partial-30", 1f);
-                SetField(form, "_trendRange", 14);
+                SetField(form, "_trendRange", 1);
 
                 // 点击指标:同样的处理。
                 SetField(form, "_trendMetric", 1);

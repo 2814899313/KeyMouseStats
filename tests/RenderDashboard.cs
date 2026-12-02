@@ -54,7 +54,12 @@ internal static class RenderDashboard
 
     private static void Run()
     {
-        if(Dashboard.DistributionStart(new DateTime(2026,9,6),1)!=new DateTime(2026,8,31) || Dashboard.DistributionStart(new DateTime(2026,9,7),1)!=new DateTime(2026,9,7) || Dashboard.DistributionStart(new DateTime(2026,9,7),2)!=new DateTime(2026,9,1) || Dashboard.DistributionStart(new DateTime(2026,9,7),3)!=new DateTime(2026,1,1))throw new Exception("Distribution calendar boundaries");
+        DateTime boundaryDay = new DateTime(2026, 9, 7);
+        if (Dashboard.DistributionStart(boundaryDay, 0) != boundaryDay
+            || Dashboard.DistributionStart(boundaryDay, 1) != boundaryDay.AddDays(-6)
+            || Dashboard.DistributionStart(boundaryDay, 2) != boundaryDay.AddDays(-29)
+            || Dashboard.DistributionStart(boundaryDay, 3) != new DateTime(2026, 9, 7)
+            || Dashboard.DistributionStart(boundaryDay, 4) != new DateTime(2026, 9, 1)) throw new Exception("Distribution unified range boundaries");
         RectangleF ringTest=new RectangleF(0,0,100,100);long[] slices={1,1,0,2};
         if(Dashboard.DistributionHit(new PointF(50,0),ringTest,10,slices)!=0 || Dashboard.DistributionHit(new PointF(100,50),ringTest,10,slices)!=1 || Dashboard.DistributionHit(new PointF(50,100),ringTest,10,slices)!=3 || Dashboard.DistributionHit(new PointF(50,50),ringTest,10,slices)!=-1 || Dashboard.DistributionHit(new PointF(200,200),ringTest,10,slices)!=-1 || Dashboard.DistributionHit(new PointF(50,0),ringTest,10,new long[4])!=-1)throw new Exception("Ring hit testing");
         // Isolated sample data. Do not call Store.Load/Save or install any input hooks.
@@ -362,7 +367,7 @@ internal static class RenderDashboard
             currentRange.Invoke(form, range);
             if ((DateTime)range[0] != DateTime.Today || (DateTime)range[1] != DateTime.Today)
                 throw new Exception("A single-day filter must hand over a one-day range");
-            Set(form, "_keyMetric", 1); Set(form, "_keyRange", 2);
+            Set(form, "_keyMetric", 1); Set(form, "_keyRange", 1);
             tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 3));
             if ((int)reportTab.Invoke(form, null) != 4) throw new Exception("Hold mode must open the hold report page");
             currentRange.Invoke(form, range);
@@ -399,25 +404,31 @@ internal static class RenderDashboard
             Render(form, "apps-pending-empty", 1f);
             Set(form, "_onlyUnclassified", false); Set(form, "_appsByWindow", false);
             Set(form, "_s", 1f);
-            ClickTab(form, 5);
-            if (Convert.ToInt32(tabField.GetValue(form)) != 5) throw new Exception("Insights navigation failed");
+            ClickTab(form, 2);
+            if (Convert.ToInt32(tabField.GetValue(form)) != 2) throw new Exception("Time insight navigation failed");
+            typeof(Dashboard).GetMethod("ApplyChip", Private).Invoke(form, new object[] { Dashboard.RhythmViewChipBase + Dashboard.RhythmViewCalendar });
+            if ((int)typeof(Dashboard).GetField("_hourView", Private).GetValue(form) != Dashboard.RhythmViewCalendar) throw new Exception("Calendar view chip failed");
             Render(form, "insights-calendar", 1f); Render(form, "insights-calendar-150", 1.5f);
             Set(form, "_calendarMetric", 1); Render(form, "insights-calendar-keys", 1f);
             Set(form, "_calendarMetric", 0);
-            IDictionary dates = (IDictionary)typeof(Dashboard).GetField("_insightDates", Private).GetValue(form);
-            if (dates.Count < 90 || dates.Count > 371) throw new Exception("Calendar span out of range: " + dates.Count);
-            foreach (DictionaryEntry entry in dates)
-            {
-                if ((DateTime)entry.Value != DateTime.Today) continue;
-                RectangleF cell = (RectangleF)entry.Key;
-                typeof(Dashboard).GetMethod("OnMouseClick", Private).Invoke(form,
-                    new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)(cell.X + 176 + 3), (int)(cell.Y + 64 + 3), 0) });
-                break;
-            }
-            if ((int)typeof(Dashboard).GetField("_insightView", Private).GetValue(form) != 1) throw new Exception("Calendar drilldown failed");
+            Render(form, "insights-calendar", 1f);
+            DateTime calFirst = (DateTime)typeof(Dashboard).GetField("_insightCalendarFirst", Private).GetValue(form);
+            DateTime calLast = (DateTime)typeof(Dashboard).GetField("_insightCalendarLast", Private).GetValue(form);
+            int calDays = (int)(calLast - calFirst).TotalDays + 1;
+            if (calDays < 91 || calDays > 371) throw new Exception("Calendar span out of range: " + calDays);
+            DateTime calMonday = (DateTime)typeof(Dashboard).GetField("_insightCalendarMonday", Private).GetValue(form);
+            float calX = (float)typeof(Dashboard).GetField("_insightCalendarX", Private).GetValue(form);
+            float calY = (float)typeof(Dashboard).GetField("_insightCalendarY", Private).GetValue(form);
+            float calPitch = (float)typeof(Dashboard).GetField("_insightCalendarCell", Private).GetValue(form)
+                + (float)typeof(Dashboard).GetField("_insightCalendarGap", Private).GetValue(form);
+            int todayOffset = (int)(DateTime.Today - calMonday).TotalDays;
+            typeof(Dashboard).GetMethod("OnMouseClick", Private).Invoke(form,
+                new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)(calX + todayOffset / 7 * calPitch + 176 + 3), (int)(calY + todayOffset % 7 * calPitch + 64 + 3), 0) });
+            if ((int)typeof(Dashboard).GetField("_hourView", Private).GetValue(form) != Dashboard.RhythmViewTimeline) throw new Exception("Calendar drilldown failed");
             Render(form, "insights-timeline", 1f); Render(form, "insights-timeline-150", 1.5f);
-            Set(form, "_insightView", 2);
+            Set(form, "_hourView", Dashboard.RhythmViewMatrix); Set(form, "_matrixMode", 1);
             Render(form, "insights-week", 1f); Render(form, "insights-week-150", 1.5f);
+            Set(form, "_matrixMode", 0);
             for (int theme = 0; theme < ArtTheme.All.Length; theme++)
             {
                 Store.ThemeId = theme;
@@ -431,9 +442,9 @@ internal static class RenderDashboard
                     tabField.SetValue(form, Enum.ToObject(tabField.FieldType, page));
                     Render(form, "theme-" + theme + "-page-" + page, 1f);
                 }
-                Set(form, "_insightView", 1);
+                Set(form, "_hourView", Dashboard.RhythmViewTimeline);
                 Render(form, "theme-" + theme + "-timeline-150", 1.5f);
-                Set(form, "_insightView", 2);
+                Set(form, "_hourView", Dashboard.RhythmViewHours);
             }
             // Post-loop checks: the LRU cache may have evicted each art theme's
             // images while later themes rendered, so wait again before asserting.
@@ -465,7 +476,7 @@ internal static class RenderDashboard
             using(ActivitySettings themedActivity=new ActivitySettings()) RenderDialog(themedActivity,"nikki-activity-settings");
             using(AppCategoryDialog themedRules=new AppCategoryDialog(ruleRow)) RenderDialog(themedRules,"nikki-rules");
             using(StatisticsReport themedReport=new StatisticsReport(DateTime.Today)) RenderDialog(themedReport,"nikki-report");
-            tabField.SetValue(form,Enum.ToObject(tabField.FieldType,5));Set(form,"_insightView",0);Render(form,"nikki-calendar",1f);
+            tabField.SetValue(form,Enum.ToObject(tabField.FieldType,2));Set(form,"_hourView",Dashboard.RhythmViewCalendar);Render(form,"nikki-calendar",1f);Set(form,"_hourView",Dashboard.RhythmViewHours);
             Store.ThemeId=6;
             WaitTheme(form, new[] { "HaloIcons", "HaloOverview", "HaloTrend", "HaloHours", "HaloKeys", "HaloApps", "HaloInsights" });
             if(!HaloArt.HasIcons)throw new Exception("Missing Halo icons");
@@ -538,8 +549,9 @@ internal static class RenderDashboard
             Render(form, "apps-empty", 1f);
             tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 0));
             Render(form, "empty", 1f);
-            tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 5));
-            for (int v = 0; v < 3; v++) { Set(form, "_insightView", v); Render(form, "insights-empty-" + v, 1f); }
+            tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 2));
+            for (int v = 0; v < Dashboard.RhythmViewCount; v++) { Set(form, "_hourView", v); Render(form, "insights-empty-" + v, 1f); }
+            Set(form, "_hourView", Dashboard.RhythmViewHours);
             // Native smoke check against a hidden test window; no input hooks or persisted user data.
             ActivityMonitor.Register(form.Handle);
             ActivityMonitor.Tick();

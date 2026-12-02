@@ -97,6 +97,32 @@ internal static class PageSkinTests
             for (int i = 0; i < CustomThemeStore.PageKeys.Length; i++)
                 Check(!CustomThemeStore.IsPageBound(i), "clear drops every page binding: " + i);
 
+            // 3.5「时间洞察」合并:PageKeys 索引不得重排,旧的 insights 壁纸平滑迁到 hours。
+            Check(CustomThemeStore.PageKeys.Length == 9, "page keys keep nine TabId slots");
+            Check(CustomThemeStore.PageKeys[2] == "hours" && CustomThemeStore.PageKeys[5] == "insights", "hours / insights keys keep their indexes");
+            Check(CustomThemeStore.PageKeys[6] == "text" && CustomThemeStore.PageKeys[8] == "heat", "later page keys are not shifted");
+            Check(CustomThemeStore.BindPageSkin(CustomThemeStore.LegacyInsightsPage, b.Id), "bind legacy insights page only");
+            Check(!CustomThemeStore.IsPageBound(CustomThemeStore.HoursPage), "hours starts unbound before reload");
+            Check(Store.CanPersist, "test store can read theme config");
+            CustomThemeStore.Load();
+            Check(File.ReadAllText(CustomThemeStore.ConfigPath).Contains("\"insights\""), "legacy insights binding is on disk");
+            Check(CustomThemeStore.EffectiveSkinId(CustomThemeStore.HoursPage) == b.Id, "insights-only wallpaper migrates to hours on load");
+            Check(CustomThemeStore.IsPageBound(CustomThemeStore.HoursPage), "migrated hours binding is independent");
+            Check(CustomThemeStore.PageBinding(CustomThemeStore.LegacyInsightsPage) == b.Id, "legacy insights key is kept for rollback");
+            Check(CustomThemeStore.EffectiveSkinId(0) == a.Id, "migration leaves other pages on global");
+
+            Check(CustomThemeStore.BindPageSkin(CustomThemeStore.HoursPage, d.Id), "bind hours explicitly");
+            CustomThemeStore.Load();
+            Check(CustomThemeStore.EffectiveSkinId(CustomThemeStore.HoursPage) == d.Id, "explicit hours binding wins over legacy insights");
+
+            System.Collections.Generic.Dictionary<string, string> map = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Check(!CustomThemeStore.MigrateLegacyPageSkins(map), "empty map needs no migration");
+            map["INSIGHTS"] = "x";
+            Check(CustomThemeStore.MigrateLegacyPageSkins(map) && map["hours"] == "x", "migration is case-insensitive");
+            map["insights"] = "y";
+            Check(!CustomThemeStore.MigrateLegacyPageSkins(map) && map["hours"] == "x", "existing hours binding is never overwritten");
+            CustomThemeStore.ClearPageSkins();
+
             Console.WriteLine("PASS: " + _checks + " page skin checks; inheritance, overrides, persistence and LRU");
         }
         finally

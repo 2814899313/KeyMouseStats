@@ -296,7 +296,24 @@ namespace KeyMouseStats
             public long Use;
         }
         internal static readonly string[] PageKeys = { "overview", "trend", "hours", "keys", "apps", "insights", "text", "day", "heat" };
-        internal static readonly string[] PageLabels = { "总览", "趋势", "时段", "按键", "应用", "洞察", "文本", "日报", "热力" };
+        internal static readonly string[] PageLabels = { "总览", "趋势", "时间", "按键", "应用", "洞察", "文本", "日报", "热力" };
+        /// <summary>「使用洞察」已并入「时间洞察」(hours);insights 只作为历史键保留,壁纸对话框不再单列。</summary>
+        internal const int LegacyInsightsPage = 5;
+        internal const int HoursPage = 2;
+
+        /// <summary>
+        /// 只绑定过 insights、未绑定 hours 的旧配置:把壁纸平滑迁到 hours,避免合并后壁纸丢失。
+        /// 两者都绑定时以 hours 为准;insights 键原样保留,回退旧版时仍可用。
+        /// </summary>
+        internal static bool MigrateLegacyPageSkins(Dictionary<string, string> pageSkins)
+        {
+            string legacy;
+            string hours = PageKeys[HoursPage];
+            if (pageSkins == null || pageSkins.ContainsKey(hours)) return false;
+            if (!pageSkins.TryGetValue(PageKeys[LegacyInsightsPage], out legacy) || string.IsNullOrEmpty(legacy)) return false;
+            pageSkins[hours] = legacy;
+            return true;
+        }
         private static string _loadedRoot;
         private static string _preparingId;
         private static Bitmap _background;
@@ -551,6 +568,7 @@ namespace KeyMouseStats
                         if (string.Equals(PageKeys[i], pair.Key, StringComparison.OrdinalIgnoreCase)) { knownPage = true; break; }
                     if (knownPage && FindLocked(pair.Value) != null) PageSkins[pair.Key] = pair.Value;
                 }
+                MigrateLegacyPageSkins(PageSkins);
                 CustomThemeSkin activeSkin = string.IsNullOrEmpty(active) ? null : FindLocked(active);
                 if (activeSkin == null) active = null;
                 if (activeSkin != null)

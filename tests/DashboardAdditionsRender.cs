@@ -22,6 +22,7 @@ internal static class DashboardAdditionsRender
         string isolatedData = Path.Combine(Path.GetTempPath(), "DashboardAdditions-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(isolatedData);
         Store.DataDirectory = isolatedData;
+        RimeTextStats.PathOverride = Path.Combine(isolatedData, "missing.csv");
         Directory.CreateDirectory(output);
         Store.History.Clear(); Store.Total = new Counters(); Store.MouseDpi = 1600;
         for (int back = 39; back >= 0; back--)
@@ -66,19 +67,21 @@ internal static class DashboardAdditionsRender
             Render(form, Path.Combine(output, "dashboard-hourly-menu.png"));
             Set(form, "_trendHourly", false);
             object hours = Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 2);
-            Set(form, "_tab", hours); Set(form, "_hourView", 2); Set(form, "_hourRange", 0); Render(form, Path.Combine(output, "dashboard-hours-intensity.png"));
+            Set(form, "_tab", hours); Set(form, "_hourView", Dashboard.RhythmViewTimeline); Set(form, "_insightDay", DateTime.Today); Set(form, "_trackMode", 1); Render(form, Path.Combine(output, "dashboard-hours-intensity.png"));
             // 连续段:三种指标必须各出一张(指标真正联动)、一张带悬停气泡、一张钉到更早的记录日。
             for (int metric = 0; metric < 3; metric++)
             {
-                Set(form, "_hourMetric", metric);
+                Set(form, "_trackMode", metric + 1);
                 Render(form, Path.Combine(output, "dashboard-hours-intensity-m" + metric + ".png"));
+                Check(((List<RectangleF>)Get(form, "_segmentBars")).Count == 4, "强度轨道为四个连续段登记命中区，指标 " + metric);
             }
-            Set(form, "_hourMetric", 0); Set(form, "_hover", 2);
+            Set(form, "_trackMode", 1); Set(form, "_hover", 2);
             Render(form, Path.Combine(output, "dashboard-hours-intensity-hover.png"));
+            Check(((string)Get(form, "_hoverDetail")).StartsWith("连续段"), "时间轴强度悬停显示连续段明细");
             Set(form, "_hover", -1);
-            Set(form, "_hourRecordDate", DateTime.Today.AddDays(-3));
+            Set(form, "_insightDay", DateTime.Today.AddDays(-3));
             Render(form, Path.Combine(output, "dashboard-hours-intensity-pinned.png"));
-            Set(form, "_hourRecordDate", DateTime.MinValue);
+            Set(form, "_insightDay", DateTime.Today);
             object keys = Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 3);
             Set(form, "_tab", keys); Set(form, "_keyView", 0); Set(form, "_keyMetric", 0); Set(form, "_keyRange", 0); Render(form, Path.Combine(output, "dashboard-keys-redesign.png"));
             CheckPeripheralChip(form, "100%");
@@ -110,6 +113,7 @@ internal static class DashboardAdditionsRender
             typeof(Dashboard).GetMethod("ApplyChip", Private).Invoke(form, new object[] { 900 });
             typeof(Dashboard).GetMethod("OnFormClosed", Private).Invoke(form, new object[] { new FormClosedEventArgs(CloseReason.None) });
         }
+        RimeTextStats.PathOverride = null;
         Store.History.Clear(); Store.RollDay(DateTime.Today);
         Console.WriteLine("Dashboard additions render written (" + _checks + " checks)");
     }

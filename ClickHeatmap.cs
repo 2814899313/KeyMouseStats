@@ -707,11 +707,16 @@ namespace KeyMouseStats
         private RectangleF _mouseActionInfoRect;
         private bool _mouseActionInfoHover;
 
+        private StatsTimeRange ClickStatsRange()
+        {
+            StatsTimeRange[] order = StatsTimeRangeResolver.PrimaryOrder;
+            int index = Math.Max(0, Math.Min(_clickRange, order.Length - 1));
+            return order[index];
+        }
+
         private IEnumerable<DayRecord> ClickRangeDays()
         {
-            return _clickRange == 0
-                ? (IEnumerable<DayRecord>)new DayRecord[] { Store.Today }
-                : Analysis.RangeDays(_clickRange == 1 ? 7 : 30);
+            return StatsTimeRangeResolver.Days(ClickStatsRange());
         }
 
         /// <summary>
@@ -833,19 +838,19 @@ namespace KeyMouseStats
 
         private string ClickRangeName()
         {
-            return _clickRange == 0 ? "今日" : _clickRange == 1 ? "近 7 天" : "近 30 天";
+            return StatsTimeRangeResolver.Label(ClickStatsRange());
+        }
+
+        /// <summary>「全部」时的诚实边界：日级点击总数可用，但更早的位置格子已经按 30 天策略清理。</summary>
+        internal static string ClickCoverageNote()
+        {
+            return "位置格子仅保留最近 " + ClickHeat.KeepDays + " 天；更早日期只有日级点击总数";
         }
 
         private void PaintClickRangeChips(Graphics g)
         {
-            string[] ranges = { "今日", "近 7 天", "近 30 天" };
-            for (int i = 0; i < ranges.Length; i++)
-            {
-                RectangleF chip = new RectangleF(Cx + i * 98, 98, 88, 30);
-                _chips.Add(chip);
-                _chipIds.Add(510 + i);
-                PaintChip(g, chip, ranges[i], _clickRange == i, null);
-            }
+            PaintStatsRangeChips(g, Cx, 98, StatsTimeRangeResolver.PrimaryOrder,
+                ClickStatsRange(), ClickRangeChipBase, 0f, false);
         }
 
         /// <summary>点击热区 / 鼠标动作的二级视图切换；两个视图共用顶部时间范围。</summary>
@@ -893,14 +898,14 @@ namespace KeyMouseStats
             ClickHeat.Aggregate aggregate = ClickAggregate(visible, regionArea, screenRects, _clickChannel);
 
             // 一级视图:跨屏全览 / 每块屏幕(单屏即放大形态),取代原来「下拉选屏 + 单屏放大」两个重叠控件。
-            float viewX = Cx + 300;
+            float viewX = Cx + 336;   // 左侧 6 颗统一时间胶囊到 Cx+324,留 12px
             RectangleF gallery = new RectangleF(viewX, 98, 88, 30);
             _chips.Add(gallery); _chipIds.Add(515);
             PaintChip(g, gallery, "跨屏全览", !_clickFocused, null);
             viewX += 96;
-            for (int i = 0; i < screens.Length && viewX < Cx + Cw - 108; i++)
+            for (int i = 0; i < screens.Length && viewX + 92 <= Cx + Cw - 108; i++)
             {
-                float chipW = 104;
+                float chipW = 92;
                 RectangleF chip = new RectangleF(viewX, 98, chipW, 30);
                 _chips.Add(chip); _chipIds.Add(530 + i);
                 string label = "屏幕 " + (i + 1) + (screens[i].Primary ? " (主屏)" : "");

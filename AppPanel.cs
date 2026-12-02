@@ -201,10 +201,8 @@ namespace KeyMouseStats
         private Dictionary<string, long[]> AppKeyGroupsForRange()
         {
             Dictionary<string, long[]> map = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
-            DateTime from = DateTime.Today.AddDays(-(_appDays - 1));
-            for (DateTime date = from; date <= DateTime.Today; date = date.AddDays(1))
+            foreach (DayRecord day in AppRangeDays())
             {
-                DayRecord day = Analysis.GetDay(date);
                 if (day == null || day.IsEmpty || day.Apps == null) continue;
                 foreach (AppUsage app in day.Apps.Values)
                 {
@@ -218,6 +216,23 @@ namespace KeyMouseStats
             return map;
         }
 
+        /// <summary>应用页当前范围：0 = 全部,负数 = 自然周/月,1/7/30/90 = 滚动天数。</summary>
+        private StatsTimeRange AppStatsRange()
+        {
+            if (_appDays == 0) return StatsTimeRange.AllAvailable;
+            if (_appDays == -1) return StatsTimeRange.CalendarWeekToDate;
+            if (_appDays == -2) return StatsTimeRange.CalendarMonthToDate;
+            if (_appDays == 7) return StatsTimeRange.Rolling7Days;
+            if (_appDays == 30) return StatsTimeRange.Rolling30Days;
+            if (_appDays == 90) return StatsTimeRange.Rolling90Days;
+            return StatsTimeRange.Today;
+        }
+
+        private List<DayRecord> AppRangeDays()
+        {
+            return StatsTimeRangeResolver.Days(AppStatsRange());
+        }
+
         private void PaintApps(Graphics g)
         {
             _appEditRects.Clear(); _appEditRows.Clear();
@@ -225,16 +240,15 @@ namespace KeyMouseStats
             _appCategoryRects.Clear(); _appCategoryValues.Clear();
             _appRowRects.Clear(); _appRowRows.Clear();
             _appPendingLinkRect = RectangleF.Empty;
-            // 第一级:时间范围(左) + 对象粒度(右) + 明确的跳转动作(独立描边样式)。
-            AppChip(g, 60, Cx, 98, 80, "今日", _appDays == 1);
-            AppChip(g, 61, Cx + 90, 98, 80, "近 7 天", _appDays == 7);
-            AppChip(g, 62, Cx + 180, 98, 90, "近 90 天", _appDays == 90);
+            // 第一级:统一时间范围(左) + 对象粒度(右) + 明确的跳转动作(独立描边样式)。
+            PaintStatsRangeChips(g, Cx, 98, StatsTimeRangeResolver.PrimaryOrder,
+                AppStatsRange(), AppRangeChipBase, 0f, false);
             AppChip(g, 50, Cx + Cw - 180, 98, 80, "按应用", !_appsByWindow);
             AppChip(g, 51, Cx + Cw - 90, 98, 90, "按窗口", _appsByWindow);
 
             long[] categoryKeys;
             Dictionary<string, long[]> keyGroups = _appKeyGroups ? AppKeyGroupsForRange() : null;
-            List<AppActivity.Row> rows = AppActivity.Aggregate(Analysis.RangeDays(_appDays), _appsByWindow, out categoryKeys);
+            List<AppActivity.Row> rows = AppActivity.Aggregate(AppRangeDays(), _appsByWindow, out categoryKeys);
             int pending = 0;
             foreach (AppActivity.Row row in rows) if (!row.Legacy && row.Category == 4) pending++;
             if (_onlyUnclassified) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != 4; });
@@ -343,7 +357,7 @@ namespace KeyMouseStats
             // 应用 × 时段:只使用真实交叉观测,按有观测日平均到 24 小时。
             double[] hours = new double[24];
             int observedDays = 0;
-            foreach (DayRecord day in Analysis.RangeDays(_appDays))
+            foreach (DayRecord day in AppRangeDays())
             {
                 bool observed = false;
                 for (int h = 0; h < 24; h++) if (day.Cross.ObservedHours[h] > 0) { observed = true; break; }
@@ -400,7 +414,7 @@ namespace KeyMouseStats
 
             // 会话归因:最近 6 段。
             List<AppDetailSession> sessions = new List<AppDetailSession>();
-            foreach (DayRecord day in Analysis.RangeDays(_appDays))
+            foreach (DayRecord day in AppRangeDays())
                 foreach (ActiveSession session in day.Sessions)
                 {
                     double seconds;
@@ -984,7 +998,7 @@ namespace KeyMouseStats
             try
             {
                 long[] ignored;
-                List<AppFlow.Item> items = AppFlow.Build(AppActivity.Aggregate(Analysis.RangeDays(_appDays), _appsByWindow, out ignored));
+                List<AppFlow.Item> items = AppFlow.Build(AppActivity.Aggregate(AppRangeDays(), _appsByWindow, out ignored));
                 AppFlow.Totals totals = AppFlow.Sum(items);
                 int excluded;
                 List<AppFlow.Item> ranked = AppFlow.RankByApm(items, AppFlow.MinApmSeconds, out excluded);
@@ -1017,7 +1031,7 @@ namespace KeyMouseStats
             try
             {
                 long[] ignored;
-                List<AppFlow.Item> items = AppFlow.Build(AppActivity.Aggregate(Analysis.RangeDays(_appDays), _appsByWindow, out ignored));
+                List<AppFlow.Item> items = AppFlow.Build(AppActivity.Aggregate(AppRangeDays(), _appsByWindow, out ignored));
                 double totalSeconds;
                 int merged;
                 List<AppFlow.Slice> slices = AppFlow.Slices(items, 200, out totalSeconds, out merged);
@@ -1048,7 +1062,7 @@ namespace KeyMouseStats
                 if (_appView == 2) { ExportAppsShare(); return; }
                 string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
                     "应用统计_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".csv");
-                File.WriteAllText(path, AppActivity.Export(Analysis.RangeDays(_appDays)), new UTF8Encoding(true));
+                File.WriteAllText(path, AppActivity.Export(AppRangeDays()), new UTF8Encoding(true));
                 ThemeMessage.Show(this, "已导出当前时间范围的窗口明细：\n" + path, "导出成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }

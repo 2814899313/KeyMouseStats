@@ -923,10 +923,20 @@ namespace KeyMouseStats
         }
     }
 
+    /// <summary>一次过期明细维护的结果。</summary>
+    internal sealed class PruneOutcome
+    {
+        public int RemovedDays;
+        public int FoldedMonths;
+        public long ReleasedBytes;
+    }
+
     internal static class Store
     {
         /// <summary>保留天数;0 表示永久保留。超期数据先按月归档再移除。</summary>
         public static int KeepDays = 0;
+        /// <summary>启动时自动执行过期明细维护（折叠归档 + 清理月文件），默认关闭。</summary>
+        public static bool AutoPrune = false;
         /// <summary>读取到的文件格式版本(缺失按 10 计)。</summary>
         public static int DetectedFormat = 10;
         /// <summary>文件由更新版本写入时为 true,此时只提示不阻止。</summary>
@@ -1222,6 +1232,8 @@ namespace KeyMouseStats
             public string Wellbeing;
             public int KeepDays = 365, FormatVersion = 10;
             public bool HasKeepDays;
+            public bool AutoPrune;
+            public bool HasAutoPrune;
             public readonly Dictionary<string, MonthArchive> Archives = new Dictionary<string, MonthArchive>(StringComparer.Ordinal);
             public bool HasMouseDpi, HasIdleThreshold, HasBackupKeep;
             /// <summary>1.8.0:动效档位 / 跟随系统 / 全局快捷键(默认关)。</summary>
@@ -1348,6 +1360,10 @@ namespace KeyMouseStats
                             int keepDays = (int)ParseL(val);
                             result.KeepDays = keepDays <= 0 ? 0 : Math.Max(30, Math.Min(3650, keepDays));
                             result.HasKeepDays = true;
+                            break;
+                        case "auto_prune_v1":
+                            result.AutoPrune = ParseL(val) != 0;
+                            result.HasAutoPrune = true;
                             break;
                         case "format": result.FormatVersion = (int)ParseL(val); break;
                         // 1.8.0 新增的可选行:动效档位 | 跟随系统 | 全局快捷键
@@ -1593,6 +1609,7 @@ namespace KeyMouseStats
                 if (parsed.HasBackupKeep) BackupKeep = parsed.BackupKeep;
                 if (!string.IsNullOrEmpty(parsed.Wellbeing)) WellbeingSettings.Load(parsed.Wellbeing);
                 if (parsed.HasKeepDays) KeepDays = parsed.KeepDays;
+                if (parsed.HasAutoPrune) AutoPrune = parsed.AutoPrune;
                 if (parsed.HasMotion)
                 {
                     MotionLevel = parsed.MotionLevel < Motion.LevelOff || parsed.MotionLevel > Motion.LevelFull ? Motion.LevelFull : parsed.MotionLevel;
@@ -1692,29 +1709,125 @@ namespace KeyMouseStats
             }
         }
 
-        private static void Prune()
+        private static PruneOutcome Prune()
         {
+            PruneOutcome outcome = new PruneOutcome();
             lock (HistoryGate)
             {
                 // 完整计数按 KeepDays 保留,点击位置明细只留最近 30 天(见 ClickHeat.KeepDays)。
                 ClickHeat.Prune(History);
-                if (KeepDays <= 0) return;   // 永久保留,不归档也不移除
-                DateTime oldest = DateTime.Today.AddDays(-(KeepDays - 1));
+            }
+            if (KeepDays <= 0) return outcome;   // 永久保留,不归档也不移除
+            DateTime oldest = DateTime.Today.AddDays(-(KeepDays - 1));
+            bool anyExpired = false;
+            lock (HistoryGate)
+            {
+                foreach (KeyValuePair<DateTime, DayRecord> kv in History)
+                    if (kv.Key < oldest) { anyExpired = true; break; }
+            }
+            if (anyExpired)
+            {
+                // 隐式保存触发的清理也要先留安全备份；备份失败就绝不删除。
+                bool backedUp = false;
+                try { backedUp = !string.IsNullOrEmpty(RetentionService.EnsureDailyBackup()); }
+                catch (Exception) { }
+                if (!backedUp) return outcome;
+                bool medalsPreserved = false;
+                try { medalsPreserved = RetentionService.PreserveMedalDates(false); }
+                catch (Exception) { }
+                if (!medalsPreserved) return outcome;
+                // 大小估算放在锁外，避免清理大量旧日时卡住输入线程。
+                foreach (DayRecord day in SnapshotHistory())
+                    if (day != null && day.Date < oldest) outcome.ReleasedBytes += MeasureDayBytes(day);
+            }
+            lock (HistoryGate)
+            {
                 List<DateTime> remove = new List<DateTime>();
                 foreach (KeyValuePair<DateTime, DayRecord> kv in History)
                 {
                     if (kv.Key < oldest) remove.Add(kv.Key);
                 }
                 bool removed = false;
+                HashSet<string> months = new HashSet<string>(StringComparer.Ordinal);
                 foreach (DateTime d in remove)
                 {
                     // 超期数据先折进月度归档,再移除明细,避免一年前的记录无声消失。
-                    MonthArchive.Fold(Archives, History[d]);
+                    DayRecord day = History[d];
+                    MonthArchive.Fold(Archives, day);
+                    months.Add(d.ToString("yyyy-MM", CultureInfo.InvariantCulture));
                     History.Remove(d);
+                    outcome.RemovedDays++;
                     removed = true;
                 }
+                outcome.FoldedMonths = months.Count;
                 if (removed) Interlocked.Increment(ref _historyVersion);
+                return outcome;
             }
+        }
+
+        /// <summary>供设置中心「立即清理」调用：返回本次移除的天数、折叠月份与估算释放字节。</summary>
+        internal static PruneOutcome PruneForMaintenance()
+        {
+            return Prune();
+        }
+
+        /// <summary>单日明细在 UTF-8 存档里的近似字节数，用于空间分段与释放预览。</summary>
+        internal static long MeasureDayBytes(DayRecord day)
+        {
+            if (day == null) return 0;
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                AppendDay(sb, day.Date, day);
+                return Encoding.UTF8.GetByteCount(sb.ToString());
+            }
+            catch (Exception) { return 0; }
+        }
+
+        /// <summary>
+        /// 清理真正占磁盘的旧月文件：整月都过期就删文件；跨截止日就按保留明细重写。
+        /// 必须在 Prune 之后调用，否则重写会把尚未折叠的明细丢掉。
+        /// </summary>
+        internal static int TrimMonthlyDetailFiles(DateTime oldest)
+        {
+            int changed = 0;
+            try
+            {
+                if (!Directory.Exists(Dir)) return 0;
+                foreach (string yearDir in Directory.GetDirectories(Dir))
+                {
+                    string yearName = Path.GetFileName(yearDir);
+                    int year;
+                    if (yearName.Length != 4 || !int.TryParse(yearName, NumberStyles.Integer, CultureInfo.InvariantCulture, out year)) continue;
+                    foreach (string file in Directory.GetFiles(yearDir, "*.txt"))
+                    {
+                        string name = Path.GetFileNameWithoutExtension(file);
+                        DateTime month;
+                        if (!DateTime.TryParseExact(name + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out month)) continue;
+                        DateTime monthEnd = month.AddMonths(1).AddDays(-1);
+                        if (monthEnd < oldest.Date)
+                        {
+                            try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                            try { File.Delete(file + ".bak"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                            changed++;
+                            MonthlyKnown.Remove(name);
+                        }
+                        else if (month < oldest.Date)
+                        {
+                            try
+                            {
+                                WriteTextAtomic(file, SerializeMonth(month.Year, month.Month, SnapshotHistory()));
+                                try { File.Delete(file + ".bak"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                                changed++;
+                            }
+                            catch (Exception) { }
+                        }
+                    }
+                }
+                return changed;
+            }
+            catch (Exception) { return changed; }
         }
 
         private static double NonNegative(double value)
@@ -1930,6 +2043,7 @@ namespace KeyMouseStats
                 PeripheralWear.AppendProfiles(sb);
                 PeripheralWear.AppendMice(sb);
                 sb.AppendLine("keep_days=" + KeepDays.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("auto_prune_v1=" + (AutoPrune ? "1" : "0"));
                 // 1.8.0 新增的可选行:动效档位 | 跟随系统 | 全局快捷键
                 sb.AppendLine("motion_v1=" + MotionLevel.ToString(CultureInfo.InvariantCulture) + "|" + (MotionFollowSystem ? "1" : "0") + "|" + (GlobalHotkey ? "1" : "0"));
                 sb.AppendLine("text_refresh_v1=" + TextRefreshSeconds.ToString(CultureInfo.InvariantCulture));
@@ -2748,7 +2862,6 @@ namespace KeyMouseStats
         private ToolStripMenuItem _miShow;
         private ToolStripMenuItem _miTopMost;
         private ToolStripMenuItem _miClickThrough;
-        private ToolStripMenuItem _miAutoStart;
         private ToolStripMenuItem _miFocusStatus;
         private ToolStripMenuItem _miFocusSnooze;
         private ToolStripMenuItem _miFocusMute;
@@ -2771,6 +2884,8 @@ namespace KeyMouseStats
             Store.Load();
             // 每天首次启动留一份带日期的备份,并按保留份数清理旧备份。
             try { DataManagement.EnsureDailyBackup(); } catch { }
+            // 用户开启「启动时自动维护」后，启动即折叠并清理超期明细；默认关闭。
+            try { RetentionService.RunStartupMaintenance(); } catch { }
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -2860,8 +2975,13 @@ namespace KeyMouseStats
                     _dash.Owner = this;
                 }
                 Program.LogStall("面板 显示", 0);
-                if (_dash.Visible) _dash.Activate();
-                else _dash.Show();
+                if (_dash.Visible && _dash.WindowState != FormWindowState.Minimized) _dash.Activate();
+                else
+                {
+                    if (_dash.Visible) _dash.Hide();
+                    _dash.PrepareForShow(Screen.FromPoint(Cursor.Position));
+                    _dash.Show();
+                }
                 _dash.BringToFront();
             }
             catch { }
@@ -3005,10 +3125,15 @@ namespace KeyMouseStats
 
         private void OpenDistanceSettings()
         {
+            OpenDistanceSettings(this);
+        }
+
+        private void OpenDistanceSettings(IWin32Window owner)
+        {
             using (DistanceSettings dialog = new DistanceSettings(_rawMouse))
             {
                 _distanceSettings = dialog;
-                try { dialog.ShowDialog(this); }
+                try { dialog.ShowDialog(owner); }
                 finally { _distanceSettings = null; }
             }
             MarkDirty();
@@ -4113,9 +4238,12 @@ namespace KeyMouseStats
             _menu = new ContextMenuStrip();
             NikkiArt.Menu(_menu);
 
-            ToolStripMenuItem miDash = new ToolStripMenuItem("详细统计面板", null,
+            ToolStripMenuItem miDash = new ToolStripMenuItem("打开详细统计面板", null,
                 delegate { OpenDashboard(); });
             miDash.Font = new Font(SystemFonts.MenuFont, FontStyle.Bold);
+
+            ToolStripMenuItem miSessions = new ToolStripMenuItem("今日连续使用段…", null,
+                delegate { using (SessionDetails dialog = new SessionDetails()) dialog.ShowDialog(this); });
 
             ToolStripMenuItem hudMenu=new ToolStripMenuItem("游戏 HUD");
             ToolStripMenuItem hudShow=new ToolStripMenuItem("显示 HUD（鼠标穿透）");
@@ -4133,8 +4261,6 @@ namespace KeyMouseStats
 
             _miShow = new ToolStripMenuItem("隐藏小组件", null, delegate { ToggleVisible(); });
 
-            ToolStripSeparator sep1 = new ToolStripSeparator();
-
             _miTopMost = new ToolStripMenuItem("窗口置顶", null, delegate
             {
                 _miTopMost.Checked = !_miTopMost.Checked;
@@ -4142,65 +4268,11 @@ namespace KeyMouseStats
             });
             _miTopMost.Checked = false;
 
-            _miClickThrough = new ToolStripMenuItem("鼠标穿透(点击穿过小组件)", null, delegate
+            _miClickThrough = new ToolStripMenuItem("鼠标穿透（点击穿过小组件）", null, delegate
             {
                 _miClickThrough.Checked = !_miClickThrough.Checked;
                 SetClickThrough(_miClickThrough.Checked);
             });
-
-            _miAutoStart = new ToolStripMenuItem("开机自动启动", null, delegate
-            {
-                bool enable = !AutoStart.IsEnabled();
-                string error;
-                bool ok = enable ? AutoStart.Enable(Application.ExecutablePath, out error) : AutoStart.Disable(out error);
-                _miAutoStart.Checked = AutoStart.IsEnabled();
-                if (!ok)
-                {
-                    ThemeMessage.Show(this, "没能" + (enable ? "打开" : "关闭") + "开机自启:\n" + error,
-                        "开机自动启动", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-                else if (enable)
-                {
-                    // 成功也要给一句反馈:自启是「设完就忘」的开关,不确认一下用户根本不知道生效没有。
-                    _tray.ShowBalloonTip(4000, "开机自动启动已开启",
-                        "已登记到任务计划程序:开机并登录后自动启动。改用别的文件名运行本程序时,自启会自动跟着更新。",
-                        ToolTipIcon.Info);
-                }
-            });
-            _miAutoStart.Checked = AutoStart.IsEnabled();
-
-            ToolStripSeparator sep2 = new ToolStripSeparator();
-
-            ToolStripMenuItem miResetToday = new ToolStripMenuItem("重置今日统计", null, delegate
-            {
-                Store.RollDay(DateTime.Today);
-                Store.Today = new DayRecord();
-                Store.Today.Date = DateTime.Today;
-                Store.History[DateTime.Today] = Store.Today;
-                ActivityMonitor.Reset();
-                LiveRate.Reset();
-                _combos.Seed(Native.IsKeyDown);
-                _dirtySave = true;
-                _dirtyUI = true;
-            });
-
-            ToolStripMenuItem miResetAll = new ToolStripMenuItem("重置全部统计...", null, delegate
-            {
-                DialogResult r = ThemeMessage.Show(this,
-                    "确定要清空全部统计吗?\n今日和历史数据都会归零；外设健康里程碑不受影响，可在「外设健康」中单独重置。",
-                    "重置全部统计", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (r != DialogResult.Yes) return;
-                Store.ClearHistory();
-                Store.Total = new Counters();
-                Store.RollDay(DateTime.Today);
-                ActivityMonitor.Reset();_mouseVectors.Reset();DailySignal.Clear();
-                Store.AllTimePeakApm = 0; LiveRate.Reset();
-                _combos.Seed(Native.IsKeyDown);
-                _dirtySave = true;
-                _dirtyUI = true;
-            });
-
-            ToolStripSeparator sep3 = new ToolStripSeparator();
 
             ToolStripMenuItem focusMenu = new ToolStripMenuItem("心流护航");
             _miFocusStatus = new ToolStripMenuItem("当前：等待采样") { Enabled = false };
@@ -4212,46 +4284,82 @@ namespace KeyMouseStats
                 _miFocusStatus, new ToolStripSeparator(), _miFocusSnooze, _miFocusMute });
             focusMenu.DropDownOpening += delegate { UpdateFocusMenu(); };
 
-            // 1.8.0:外观 / 动效(默认完整;可关;可跟随系统的「减少动态效果」)
-            ToolStripMenuItem motionMenu = new ToolStripMenuItem("外观 / 动效");
-            ToolStripMenuItem[] motionLevels = new ToolStripMenuItem[3];
-            for (int i = 0; i < 3; i++)
-            {
-                int level = i;
-                ToolStripMenuItem item = new ToolStripMenuItem("动效：" + Motion.LevelName(level));
-                item.Click += delegate { Store.MotionLevel = level; Motion.StopAll(); Store.Save(); _dirtyUI = true; if (_dash != null && !_dash.IsDisposed) _dash.Invalidate(); };
-                motionLevels[i] = item;
-                motionMenu.DropDownItems.Add(item);
-            }
-            ToolStripMenuItem motionFollow = new ToolStripMenuItem("跟随系统「减少动态效果」");
-            motionFollow.Click += delegate { Store.MotionFollowSystem = !Store.MotionFollowSystem; Motion.StopAll(); Store.Save(); };
-            motionMenu.DropDownItems.Add(motionFollow);
-            ToolStripMenuItem motionSystem = new ToolStripMenuItem("系统要求减少动态效果：当前按「精简」运行") { Enabled = false };
-            motionMenu.DropDownItems.Add(motionSystem);
-            motionMenu.DropDownItems.Add(new ToolStripSeparator());
-            ToolStripMenuItem motionHotkey = new ToolStripMenuItem("全局快捷键：Ctrl+Alt+K 打开面板（默认关闭）");
-            motionHotkey.Click += delegate { Store.GlobalHotkey = !Store.GlobalHotkey; ApplyGlobalHotkey(); Store.Save(); };
-            motionMenu.DropDownItems.Add(motionHotkey);
-            motionMenu.DropDownOpening += delegate
-            {
-                int level = Store.MotionLevel;
-                for (int i = 0; i < 3; i++) motionLevels[i].Checked = level == i;
-                motionFollow.Checked = Store.MotionFollowSystem;
-                motionHotkey.Checked = _hotkeyRegistered;
-                motionSystem.Visible = Store.MotionFollowSystem && Motion.SystemPrefersReducedMotion;
-            };
-
+            ToolStripMenuItem miPrefs = new ToolStripMenuItem("偏好设置…", null, delegate { OpenPreferences(); });
             ToolStripMenuItem miExit = new ToolStripMenuItem("退出", null, delegate { Close(); });
 
             _menu.Items.AddRange(new ToolStripItem[] {
-                miDash, new ToolStripMenuItem("鼠标 DPI / 距离校准...", null, delegate { OpenDistanceSettings(); }), new ToolStripSeparator(),
-                new ToolStripMenuItem("空闲阈值 / 活跃时长...", null, delegate { using (ActivitySettings dialog = new ActivitySettings()) dialog.ShowDialog(this); }),
-                new ToolStripMenuItem("今日连续使用段...", null, delegate { using (SessionDetails dialog = new SessionDetails()) dialog.ShowDialog(this); }),
-                new ToolStripMenuItem("数据管理(备份 / 导入 / 校验)...", null, delegate { using (DataSettingsDialog dialog = new DataSettingsDialog()) dialog.ShowDialog(this); }),
-                new ToolStripMenuItem("目标 / 提醒...", null, delegate { using (WellbeingSettingsDialog dialog = new WellbeingSettingsDialog()) dialog.ShowDialog(this); }),
-                focusMenu, motionMenu,
-                _miShow, hudMenu, sep1, _miTopMost, _miClickThrough, _miAutoStart,
-                sep2, miResetToday, miResetAll, sep3, miExit });
+                miDash, miSessions, focusMenu, hudMenu,
+                new ToolStripSeparator(),
+                _miTopMost, _miClickThrough, _miShow,
+                new ToolStripSeparator(),
+                miPrefs,
+                new ToolStripSeparator(),
+                miExit });
+        }
+
+        private void OpenPreferences()
+        {
+            PreferencesHooks hooks = new PreferencesHooks();
+            hooks.OpenDistance = OpenDistanceSettings;
+            hooks.ApplyHotkey = ApplyGlobalHotkey;
+            hooks.ResetToday = ResetTodayStats;
+            hooks.ResetAll = ResetAllStats;
+            hooks.ThemeChanged = delegate
+            {
+                RefreshTheme();
+                if (_dash != null && !_dash.IsDisposed) _dash.Invalidate();
+                Invalidate();
+            };
+            using (PreferencesCenter dialog = new PreferencesCenter(hooks)) dialog.ShowDialog(this);
+            ApplyGlobalHotkey();
+            if (_dash != null && !_dash.IsDisposed) _dash.Invalidate();
+            Invalidate();
+        }
+
+        private void ResetTodayStats()
+        {
+            ResetTodayStats(this);
+        }
+
+        private void ResetTodayStats(IWin32Window owner)
+        {
+            DialogResult confirm = ThemeMessage.Show(owner,
+                "确定要重置今日统计吗？\n只清空今天正在累计的键鼠计数，历史记录不变。",
+                "重置今日统计", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) return;
+            Store.RollDay(DateTime.Today);
+            Store.Today = new DayRecord();
+            Store.Today.Date = DateTime.Today;
+            Store.History[DateTime.Today] = Store.Today;
+            ActivityMonitor.Reset();
+            LiveRate.Reset();
+            _combos.Seed(Native.IsKeyDown);
+            _dirtySave = true;
+            _dirtyUI = true;
+        }
+
+        private void ResetAllStats()
+        {
+            ResetAllStats(this);
+        }
+
+        private void ResetAllStats(IWin32Window owner)
+        {
+            DialogResult r = ThemeMessage.Show(owner,
+                "确定要清空全部统计吗？\n今日和历史数据都会归零，历史月明细文件也会删除；建议先导出备份。\n外设健康里程碑不受影响，可在「外设健康」中单独重置。",
+                "重置全部统计", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+            Store.ClearHistory();
+            Store.Archives.Clear();
+            Store.TrimMonthlyDetailFiles(DateTime.MaxValue);
+            Store.Total = new Counters();
+            Store.RollDay(DateTime.Today);
+            MedalLedger.Clear();
+            ActivityMonitor.Reset(); _mouseVectors.Reset(); DailySignal.Clear();
+            Store.AllTimePeakApm = 0; LiveRate.Reset();
+            _combos.Seed(Native.IsKeyDown);
+            _dirtySave = true;
+            _dirtyUI = true;
         }
 
         private void BuildTray()

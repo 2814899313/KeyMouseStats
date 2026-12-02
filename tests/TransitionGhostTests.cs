@@ -72,12 +72,12 @@ internal static class TransitionGhostTests
 
             // 切页 A: 趋势 -> 时段分布, 在 30% / 50% / 100% 各抓一帧。
             Set(form, "_tab", Enum.ToObject(Get(form, "_tab").GetType(), 1));
-            Set(form, "_trendRange", 14);
+            Set(form, "_trendRange", 2);
             using (Bitmap trend = Paint(form, "trend-full"))
             {
                 Set(form, "_tab", Enum.ToObject(Get(form, "_tab").GetType(), 2));
                 Set(form, "_hourView", 0);
-                Set(form, "_hourRange", 2);
+                Set(form, "_hourRange", 5);
                 Set(form, "_hourMetric", 0);
                 Bitmap[] frames = CaptureTransition(form, "hours");
                 try

@@ -257,13 +257,17 @@ namespace KeyMouseStats
         }
         public static void Menu(ContextMenuStrip menu)
         {
-            menu.Opening+=delegate
+            if (menu == null) return;
+            menu.Renderer = new ThemedContextMenuRenderer();
+            menu.Padding = new Padding(4, 6, 4, 6);
+            menu.Opening += delegate
             {
-                menu.Renderer=ThemeArt.Active?new ToolStripProfessionalRenderer(new NikkiMenuColors()):new ToolStripProfessionalRenderer();
-                menu.BackColor=ThemeArt.Active?ArtTheme.Current.Card:SystemColors.Control;
-                menu.ForeColor=ThemeArt.Active?ArtTheme.Current.Text:SystemColors.ControlText;
-                foreach(ToolStripItem item in menu.Items) item.ForeColor=menu.ForeColor;
+                menu.BackColor = ArtTheme.Current.Card;
+                menu.ForeColor = ArtTheme.Current.Text;
+                foreach(ToolStripItem item in menu.Items) item.ForeColor = menu.ForeColor;
             };
+            menu.Opened += delegate { ThemedContextMenuRenderer.ApplyRoundedRegion(menu); };
+            menu.Resize += delegate { if (menu.Visible) ThemedContextMenuRenderer.ApplyRoundedRegion(menu); };
         }
     }
     internal sealed class NikkiMenuColors : ProfessionalColorTable

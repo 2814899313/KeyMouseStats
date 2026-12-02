@@ -108,8 +108,10 @@ namespace KeyMouseStats
         public static bool IsCjk(int codePoint)
         {
             return (codePoint >= 0x4E00 && codePoint <= 0x9FFF)     // 基本区
+                || codePoint == 0x3007                            // 汉字零「〇」
                 || (codePoint >= 0x3400 && codePoint <= 0x4DBF)     // 扩展 A
                 || (codePoint >= 0x20000 && codePoint <= 0x2FA1F)   // 扩展 B 及之后
+                || (codePoint >= 0x30000 && codePoint <= 0x3347F)   // 扩展 G/H/J (Unicode 17)
                 || (codePoint >= 0xF900 && codePoint <= 0xFAFF);    // 兼容汉字
         }
 

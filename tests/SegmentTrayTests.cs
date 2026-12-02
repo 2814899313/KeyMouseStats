@@ -13,8 +13,8 @@ using KeyMouseStats;
 ///   1. 段长四档的分界(5 / 30 / 60 分钟,严格小于);
 ///   2. 短段占比公式 —— 只把 &lt;5 分钟算短段,浮点四舍五入,与报告页共用同一处实现;
 ///   3. 筛选胶囊托盘在美术主题下的对比度 —— 在离屏位图上调用真实绘制函数,按亮部纯白验 ≥4.5:1;
-///   4. 连续段离屏冒烟 —— 三种指标各画一次,柱块命中表与悬停明细必须真的被填;
-///   5. 连续段翻页的定位边界(默认最新 / 钉住 / 钉住日被裁剪 / 空列表)。
+///   4. 连续段离屏冒烟 —— 单日时间轴三种轨道强度模式各画一次,柱块命中表与悬停明细必须真的被填;
+///   5. 单日时间轴步进边界(前一天 / 回今天 / 后一天,窗口 [今天-364, 今天])。
 /// 只用内存夹具:Store.DataDirectory 指向临时目录,本用例不调用 Save/Load,不触碰真实用户数据。
 /// </summary>
 internal static class SegmentTrayTests
@@ -153,43 +153,8 @@ internal static class SegmentTrayTests
         PaintSmoke();
 
 
-        // ---- 5. 连续段翻页的定位边界 ----
-        List<DateTime> dates = new List<DateTime>();
-        dates.Add(new DateTime(2026, 11, 10));
-        dates.Add(new DateTime(2026, 11, 12));
-        dates.Add(new DateTime(2026, 11, 15));
-        Check(Dashboard.ResolveIntensityIndex(dates, DateTime.MinValue) == 2, "默认跟随最新记录日");
-        Check(Dashboard.ResolveIntensityIndex(dates, new DateTime(2026, 11, 12)) == 1, "翻页后按钉住的日期定位");
-        Check(Dashboard.ResolveIntensityIndex(dates, new DateTime(2026, 11, 15)) == 2, "钉住最新日仍定位到最新");
-        Check(Dashboard.ResolveIntensityIndex(dates, new DateTime(2026, 11, 11)) == 2, "钉住的日子被裁剪后退回最新");
-        Check(Dashboard.ResolveIntensityIndex(new List<DateTime>(), DateTime.MinValue) == -1, "没有记录日返回 -1");
-        Check(Dashboard.ResolveIntensityIndex(null, DateTime.MinValue) == -1, "空引用返回 -1");
-
-        // ---- 6. 可翻页列表的筛选:优先有段的日子 ----
-        Store.History.Clear();
-        Store.Total = new Counters();
-        Store.RollDay(DateTime.Today);
-        DayRecord noSession = new DayRecord();
-        noSession.Date = DateTime.Today.AddDays(-2);
-        noSession.Keys = 100;                              // 有键鼠但没有连续段(老格式日)
-        DayRecord withSession = new DayRecord();
-        withSession.Date = DateTime.Today.AddDays(-1);
-        withSession.Keys = 50;
-        withSession.Sessions.Add(Session(DateTime.Today.AddDays(-1).AddHours(9), 600));
-        Store.History[noSession.Date] = noSession;
-        Store.History[withSession.Date] = withSession;
-        List<DayRecord> browsable = Dashboard.IntensityDays();
-        Check(browsable.Count == 1 && browsable[0].Date == withSession.Date.Date, "优先只收有连续段的日子");
-        DayRecord alsoNoSession = new DayRecord();           // 同一天,但换成没有连续段的记录
-        alsoNoSession.Date = withSession.Date;
-        alsoNoSession.Keys = 10;
-        Store.History[withSession.Date] = alsoNoSession;
-        browsable = Dashboard.IntensityDays();
-        Check(browsable.Count == 2, "一天都没有段时退回非空日列表");
-        Store.History.Clear();
-        Store.Total = new Counters();
-        Store.RollDay(DateTime.Today);
-        Check(Dashboard.IntensityDays().Count == 0, "只有空的今天时列表为空");
+        // ---- 5/6. 原「连续段」独立翻页已并入单日时间轴:统一用 _insightDay 单日步进 ----
+        DayStepping();
 
         // ---- 7. 全 13 套主题:选中态胶囊的字色对比度必须 ≥4.5:1 ----
         // 旧实现用「简单亮度 ≥0.55 就取 OnAccent」的固定阈值去猜字色。这个阈值在「生化危机」上
@@ -333,20 +298,18 @@ internal static class SegmentTrayTests
             Check(left == 11 && right == 7 && middle == 3 && extra == 2,
                 "今日口径只取今天(实际 " + left + "/" + right + "/" + middle + "/" + extra + ")");
 
-            SetField(form, "_distributionPeriod", 3);      // 本年
+            SetField(form, "_distributionPeriod", 5);      // 全部
             form.MousePeriodValues(out left, out right, out middle, out extra);
-            DateTime yearStart = new DateTime(DateTime.Today.Year, 1, 1);
-            bool yesterdayInside = yesterday.Date >= yearStart;
-            long expectLeft = 11 + (yesterdayInside ? 5 : 0);
-            long expectRight = 7 + (yesterdayInside ? 4 : 0);
+            long expectLeft = 11 + 5;
+            long expectRight = 7 + 4;
             Check(left == expectLeft && right == expectRight,
-                "本年口径把窗口内的日子全算上、未来日排除(实际 " + left + "/" + right + ",期望 " + expectLeft + "/" + expectRight + ")");
+                "全部口径把窗口内的日子全算上、未来日排除(实际 " + left + "/" + right + ",期望 " + expectLeft + "/" + expectRight + ")");
             Check(left < 99 && right < 99, "未来日(99)不得计入");
 
-            // 口径一致:窗口覆盖全部历史时,分时段聚合必须等于全量累计。
+            // 口径一致:窗口覆盖全部可用历史时,分时段聚合必须等于全部日记录之和。
             Store.Total = new Counters();
             foreach (DayRecord day in Store.History.Values)
-                if (day.Date <= DateTime.Today && day.Date >= yearStart)
+                if (day.Date <= DateTime.Today)
                 {
                     Store.Total.Left += day.Left; Store.Total.Right += day.Right;
                     Store.Total.Middle += day.Middle; Store.Total.XButtons += day.XButtons;
@@ -514,8 +477,8 @@ internal static class SegmentTrayTests
     }
 
     /// <summary>
-    /// 字符内容页:顶部区间筛选必须是 4 段等宽托盘(段高 26、间隙 3、整组右对齐到 Cx+Cw),
-    /// 卡片内切换器必须是 30 高的标准 ToggleChip —— 不再是 24 高的私有小方块。
+    /// 字符内容页:顶部区间筛选必须是 6 颗统一时间胶囊(今日/近7天/近30天/本周/本月/全部),
+    /// 高度 30、右对齐到 Cx+Cw;卡片内切换器仍是 30 高的标准 ToggleChip。
     /// </summary>
     private static void TextPageChipGeometry()
     {
@@ -529,23 +492,21 @@ internal static class SegmentTrayTests
                 SetField(form, "_textRange", 1);
                 Paint(form);
 
-                RectangleF[] segments = new RectangleF[4];
-                for (int i = 0; i < 4; i++) segments[i] = ChipById(form, 400 + i);
+                RectangleF[] segments = new RectangleF[6];
+                for (int i = 0; i < 6; i++) segments[i] = ChipById(form, 440 + i);
 
-                // 段高 = 托盘 32 - 上下内边距 3×2 = 26;旧私有实现是 24,这里一次性钉死。
-                for (int i = 0; i < 4; i++)
+                for (int i = 0; i < 6; i++)
                 {
-                    Check(Math.Abs(segments[i].Height - 26f) < 0.01f,
-                        "区间筛选第 " + i + " 段高度 = 26(托盘内块),实际 " + segments[i].Height);
-                    Check(Math.Abs(segments[i].Y - segments[0].Y) < 0.01f, "区间筛选 4 段共基线");
+                    Check(Math.Abs(segments[i].Height - 30f) < 0.01f,
+                        "区间胶囊第 " + i + " 颗高度 = 30,实际 " + segments[i].Height);
+                    Check(Math.Abs(segments[i].Y - segments[0].Y) < 0.01f, "区间胶囊 6 颗共基线");
+                    Check(segments[i].Width > 0, "区间胶囊第 " + i + " 颗有宽度");
                 }
-                // 段宽 =(248 - 3×2 内边距 - 3×3 间隙)/ 4 = 58.25,相邻段间距 = 61.25
-                Check(Math.Abs(segments[0].Width - 58.25f) < 0.01f, "区间筛选段宽 = 58.25");
-                Check(Math.Abs((segments[1].X - segments[0].X) - 61.25f) < 0.01f, "区间筛选段间距 = 3");
-                // 整组右对齐:末段右边缘 + 3px 内边距正好落在内容右边缘 Cx+Cw = 856
-                Check(Math.Abs(segments[3].Right + 3f - (24f + 832f)) < 0.01f, "区间筛选整组右对齐到 Cx+Cw(右侧留 3px 内边距)");
-                // 首段左边缘 = 托盘左边缘 + 内边距 3 → 托盘宽 248
-                Check(Math.Abs((24f + 832f - 248f + 3f) - segments[0].X) < 0.01f, "托盘宽 248 + 内边距 3");
+                Check(segments[5].Right <= 856f + 0.01f && segments[5].Right >= 855f,
+                    "区间胶囊整组右对齐到 Cx+Cw,实际右沿 " + segments[5].Right);
+                Check(segments[0].X >= 24f, "区间胶囊不越过内容左边界");
+                for (int i = 1; i < 6; i++)
+                    Check(segments[i].X >= segments[i - 1].Right - 0.01f, "区间胶囊不重叠: " + i);
 
                 // 卡片内切换器:标准 ToggleChip 高度 30(旧私有实现 24)
                 Check(Math.Abs(ChipById(form, 410).Height - 30f) < 0.01f, "右卡模式 chip 高度 = 30");
@@ -639,7 +600,39 @@ internal static class SegmentTrayTests
     }
 
     /// <summary>
-    /// 连续段的离屏冒烟:三种指标各画一次(真实走 PaintHours → PaintHourIntensity),
+    /// 单日时间轴的步进边界:前一天 / 回今天 / 后一天走 Rhythm 独立 id(1050..1052),
+    /// 可回看窗口为 [今天-364, 今天],越界按钮不生效。
+    /// </summary>
+    private static void DayStepping()
+    {
+        using (Dashboard form = new Dashboard())
+        {
+            MethodInfo apply = typeof(Dashboard).GetMethod("ApplyChip", Private);
+            MethodInfo canStep = typeof(Dashboard).GetMethod("CanStepInsight", Private);
+            SetField(form, "_tab", Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 2));
+            SetField(form, "_hourView", 2);
+            SetField(form, "_insightDay", DateTime.Today);
+            SetField(form, "_sessionPage", 2);
+            Check(!(bool)canStep.Invoke(form, new object[] { 1 }), "今天不能再往后翻");
+            Check((bool)canStep.Invoke(form, new object[] { -1 }), "今天可以往前翻");
+            apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase + 2 });
+            Check((DateTime)GetField(form, "_insightDay") == DateTime.Today, "「后一天」在今天不越界");
+            apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase });
+            Check((DateTime)GetField(form, "_insightDay") == DateTime.Today.AddDays(-1), "「前一天」后退一天");
+            Check((int)GetField(form, "_sessionPage") == 0, "换日后明细回到第一页");
+            SetField(form, "_insightDay", DateTime.Today.AddDays(-Dashboard.InsightHistoryDays));
+            Check(!(bool)canStep.Invoke(form, new object[] { -1 }), "最早一天不能再往前翻");
+            apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase });
+            Check((DateTime)GetField(form, "_insightDay") == DateTime.Today.AddDays(-Dashboard.InsightHistoryDays), "「前一天」在最早一天不越界");
+            apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase + 1 });
+            Check((DateTime)GetField(form, "_insightDay") == DateTime.Today, "「回今天」直接回到今天");
+            typeof(Dashboard).GetMethod("OnFormClosed", Private).Invoke(form,
+                new object[] { new FormClosedEventArgs(CloseReason.None) });
+        }
+    }
+
+    /// <summary>
+    /// 连续段的离屏冒烟:三种轨道强度模式各画一次(真实走 PaintRhythmTimeline → PaintTrackIntensity),
     /// 断言柱块命中表按段数填满、悬停气泡写下了明细 —— 只断言常量是抓不住绘制被改坏的。
     /// </summary>
     private static void PaintSmoke()
@@ -667,16 +660,22 @@ internal static class SegmentTrayTests
             SetField(form, "_s", 1f);
             form.ClientSize = new Size(1072, 724);
             SetField(form, "_tab", Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 2));
-            SetField(form, "_hourView", 2);
+            SetField(form, "_hourView", 2);                 // 时间洞察 · 单日时间轴
+            SetField(form, "_insightDay", DateTime.Today);
             List<RectangleF> bars = (List<RectangleF>)GetField(form, "_segmentBars");
-            for (int metric = 0; metric < 3; metric++)
+            // 轨道模式 1..3 = 击键强度 / 点击强度 / 段长(原「连续段」三种口径)
+            for (int mode = 1; mode <= 3; mode++)
             {
-                SetField(form, "_hourMetric", metric);
+                SetField(form, "_trackMode", mode);
                 bars.Clear();
                 Paint(form);
-                Check(bars.Count == 3, "连续段柱块命中表按段数填满(指标 " + metric + ")");
+                Check(bars.Count == 3, "连续段柱块命中表按段数填满(轨道模式 " + mode + ")");
             }
-            SetField(form, "_hourMetric", 0);
+            SetField(form, "_trackMode", 0);
+            bars.Clear();
+            Paint(form);
+            Check(bars.Count == 0, "区间模式不登记强度柱命中区");
+            SetField(form, "_trackMode", 1);
             SetField(form, "_hover", 0);
             SetField(form, "_hoverDetail", "");
             Paint(form);
@@ -685,6 +684,7 @@ internal static class SegmentTrayTests
             SetField(form, "_hourView", 0);              // 柱子视图必须清空明细,不能留上一段的
             Paint(form);
             Check(((string)GetField(form, "_hoverDetail")).Length == 0, "柱子视图不残留连续段的悬停明细");
+            SetField(form, "_trackMode", 0);
             typeof(Dashboard).GetMethod("OnFormClosed", Private).Invoke(form,
                 new object[] { new FormClosedEventArgs(CloseReason.None) });
         }

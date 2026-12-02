@@ -89,7 +89,7 @@ internal static class KeysRender
                 form.ClientSize = new Size(1072, 724);
                 object keys = Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 3);
                 SetField(form, "_tab", keys);
-                SetField(form, "_keyRange", 2);   // 近 7 天
+                SetField(form, "_keyRange", 1);   // 近 7 天
 
                 SetField(form, "_keyView", 0);
                 SetField(form, "_keyMetric", 0);

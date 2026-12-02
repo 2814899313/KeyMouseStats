@@ -104,6 +104,54 @@ namespace KeyMouseStats
             return report;
         }
 
+        /// <summary>
+        /// 轻量刷新：只重读当天 DayRecord 的键鼠/应用/组合键部分，
+        /// 复用上一次的 Rime 字符与基准，避免每秒重新读取 8 MiB 日志。
+        /// </summary>
+        internal static DailyReport RefreshRecord(DailyReport previous)
+        {
+            if (previous == null) return Build(DateTime.Today);
+            DailyReport report = new DailyReport();
+            report.Day = previous.Day;
+            report.InProgress = previous.Day >= DateTime.Today;
+            DayRecord record = Analysis.GetDay(report.Day);
+            report.HasData = record != null && !record.IsEmpty;
+            if (report.HasData) ReadRecord(report, record);
+            CopyCharacters(previous, report);
+            CopyBaseline(previous, report);
+            BuildCopy(report);
+            return report;
+        }
+
+        private static void CopyCharacters(DailyReport from, DailyReport to)
+        {
+            to.HasChars = from.HasChars;
+            to.Chars = from.Chars;
+            to.Commits = from.Commits;
+            to.BusiestCharHour = from.BusiestCharHour;
+            to.BusiestCharHourChars = from.BusiestCharHourChars;
+            for (int i = 0; i < to.Composition.Length && i < from.Composition.Length; i++) to.Composition[i] = from.Composition[i];
+            to.TopChars.AddRange(from.TopChars);
+            to.TopPhrases.AddRange(from.TopPhrases);
+            to.TopContentChars.AddRange(from.TopContentChars);
+            to.AvgCharsPerCommit = from.AvgCharsPerCommit;
+            to.LongestBurstMinutes = from.LongestBurstMinutes;
+            to.LongestBurstChars = from.LongestBurstChars;
+            to.DistinctChars = from.DistinctChars;
+            to.DistinctHan = from.DistinctHan;
+        }
+
+        private static void CopyBaseline(DailyReport from, DailyReport to)
+        {
+            to.BaseDays = from.BaseDays;
+            to.BaseKeys = from.BaseKeys;
+            to.BaseClicks = from.BaseClicks;
+            to.BaseWheel = from.BaseWheel;
+            to.BaseMoveMeters = from.BaseMoveMeters;
+            to.BaseActiveSeconds = from.BaseActiveSeconds;
+            to.BaseChars = from.BaseChars;
+        }
+
         private static void ReadRecord(DailyReport report, DayRecord record)
         {
             report.Keys = record.Keys;

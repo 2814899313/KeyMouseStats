@@ -436,7 +436,7 @@ namespace KeyMouseStats
                 string csv=BuildCsv(list);
                 DateTime reportDate = _tabs.SelectedIndex == 4 ? DateTime.Today : _date;
                 using(SaveFileDialog dialog=new SaveFileDialog{Title="导出当前报告明细",Filter="CSV 文件 (*.csv)|*.csv",FileName="统计报告_"+reportDate.ToString("yyyyMMdd")+"_"+ReportDesign.Names[_tabs.SelectedIndex]+".csv",DefaultExt="csv",AddExtension=true})
-                {if(dialog.ShowDialog(this)!=DialogResult.OK)return;File.WriteAllText(dialog.FileName,csv,new UTF8Encoding(true));_feedback.Text="当前页明细已导出";}
+                {if(dialog.ShowDialog(this)!=DialogResult.OK)return;File.WriteAllText(dialog.FileName,csv,new UTF8Encoding(true));_feedback.Text="当前页明细已导出";MedalExploration.Mark("report.export");MedalExploration.Flush();}
 
             }
             catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败"); }
@@ -455,6 +455,7 @@ namespace KeyMouseStats
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     bitmap.Save(dialog.FileName, ImageFormat.Png);
                     _feedback.Text = "当前页图片已导出";
+                    MedalExploration.Mark("report.export"); MedalExploration.Flush();
                 }
             }
             catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败"); }
@@ -541,6 +542,7 @@ namespace KeyMouseStats
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     File.WriteAllText(dialog.FileName, html.ToString(), new UTF8Encoding(true));
                     _feedback.Text = "当前页已导出为网页";
+                    MedalExploration.Mark("report.export"); MedalExploration.Flush();
                 }
             }
             catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败"); }

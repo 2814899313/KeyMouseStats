@@ -109,12 +109,16 @@ namespace KeyMouseStats
             subtitle.ForeColor = MutedColor;
             subtitle.SetBounds(S(24), S(40), S(700), S(20));
 
+            int slot = 0;
             for (int i = 0; i < _scopeButtons.Length; i++)
             {
                 int scope = i;
                 Button button = new DarkButton();
                 button.Text = i == 0 ? "全局" : CustomThemeStore.PageLabel(i - 1);
-                button.SetBounds(S(24 + i * 46), S(62), S(44), S(22));
+                // 「洞察」已并入「时间」页,不再单列;按钮保留在数组里只为让下标仍等于 PageKeys + 1。
+                button.Visible = i - 1 != CustomThemeStore.LegacyInsightsPage;
+                button.SetBounds(S(24 + slot * 46), S(62), S(44), S(22));
+                if (button.Visible) slot++;
                 button.Click += delegate { SetScope(scope); };
                 _scopeButtons[i] = button;
             }

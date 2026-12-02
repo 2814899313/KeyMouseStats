@@ -17,19 +17,30 @@ namespace KeyMouseStats
     // ============================================================================
     internal sealed partial class Dashboard
     {
-        /// <summary>本页区间的四个选项。0 今日 / 1 近7天 / 2 近30天 / 3 全部。</summary>
-        private static readonly string[] TextRangeNames = { "今日", "近 7 天", "近 30 天", "全部" };
-        private static readonly int[] TextRangeDays = { 1, 7, 30, 0 };
+        /// <summary>本页区间的六个选项，与全站主分析页同一顺序：今日 / 近7天 / 近30天 / 本周 / 本月 / 全部。</summary>
+        private static readonly string[] TextRangeNames = BuildTextRangeNames();
+        private static string[] BuildTextRangeNames()
+        {
+            StatsTimeRange[] order = StatsTimeRangeResolver.PrimaryOrder;
+            string[] names = new string[order.Length];
+            for (int i = 0; i < order.Length; i++) names[i] = StatsTimeRangeResolver.Label(order[i]);
+            return names;
+        }
+        private static StatsTimeRange TextRangeAt(int index)
+        {
+            StatsTimeRange[] order = StatsTimeRangeResolver.PrimaryOrder;
+            if (index < 0) return order[0];
+            if (index >= order.Length) return order[order.Length - 1];
+            return order[index];
+        }
         /// <summary>
         /// 顶部区间筛选的托盘宽度。4 段 + 2×3 内边距 + 3×3 段间距 = 248,
         /// 每段 58.25 —— 与「时段分布」页的分段托盘同一套几何(托盘 32 高 / r10,段 26 高 / r7)。
         /// </summary>
-        private const float TextRangeTrayWidth = 248;
+        private int _textRange = 1;
         /// <summary>卡片内 ToggleChip 的宽度(高度统一取 ToggleChipHeight=30)。</summary>
         private const float TextModeChipWidth = 46;
         private const float TextChartChipWidth = 46;
-
-        private int _textRange = 1;
         /// <summary>0 = 每日柱状图 / 1 = 24 小时时段分布。</summary>
         private int _textChart;
         /// <summary>右卡模式:0 词长 / 1 字符构成 / 2 输入节奏。</summary>
@@ -41,7 +52,8 @@ namespace KeyMouseStats
         private readonly List<long> _textTopValues = new List<long>();
         /// <summary>上一个等长区间的聚合,用于「较上期 ±%」。</summary>
         private RimeSlice _textPrev;
-        /// <summary>当前帧登记的可悬停矩形与它们的编码(kind*1000+index)。</summary>
+        /// <summary>当前帧登记的可悬停矩形与它们的编码(类别高位 + 可见项低位)。</summary>
+        private const int TextHoverKeyStride = 65536;
         private readonly List<RectangleF> _textBars = new List<RectangleF>();
         private readonly List<int> _textBarKeys = new List<int>();
         private readonly TextHoverSpatialIndex _textHoverSpatialIndex = new TextHoverSpatialIndex();
@@ -291,42 +303,42 @@ namespace KeyMouseStats
         /// <summary>在切页、切区间、定时刷新时调用;绘制路径只消费这里准备好的内存切片。</summary>
         internal void PrepareTextPage()
         {
+            if (_textPageMode == 1) { RequestHanziData(false); return; }
             EnsureTextData();
         }
 
         private void TextRangeBounds(out DateTime from, out DateTime to)
         {
-            to = DateTime.Today;
-            int days = TextRangeDays[Math.Max(0, Math.Min(_textRange, TextRangeDays.Length - 1))];
-            if (days > 0)
+            StatsDateRange bounds = StatsTimeRangeResolver.Resolve(TextRangeAt(_textRange), DateTime.Today);
+            from = bounds.StartInclusive;
+            to = bounds.LastInclusive;
+            if (_textRange == 5 && _rimeStats != null)
             {
-                from = DateTime.Today.AddDays(-(days - 1));
-                return;
-            }
-            from = DateTime.Today.AddDays(-6);
-            if (_rimeStats != null)
-            {
-                if (_rimeStats.FirstDay != null) from = _rimeStats.FirstDay.Value;
+                if (_rimeStats.FirstDay != null && _rimeStats.FirstDay.Value < from) from = _rimeStats.FirstDay.Value;
                 if (_rimeStats.LastDay != null && _rimeStats.LastDay.Value > to) to = _rimeStats.LastDay.Value;
             }
         }
 
+        /// <summary>当前区间覆盖的日历天数，用于日均分母兜底。</summary>
+        private int TextCalendarDays()
+        {
+            DateTime from, to;
+            TextRangeBounds(out from, out to);
+            return Math.Max(1, (int)(to.Date - from.Date).TotalDays + 1);
+        }
+
         private void ApplyTextChip(int id)
         {
+            if (ApplyHanziChip(id)) return;
             if (id >= 400 && id <= 403)
             {
-                int previous = _textRange;
-                _textRange = id - 400;
-                // 今日只有一根柱子,自动切到「时段」;回到多日区间时恢复「每日」。
-                if (_textRange == 0) _textChart = 1;
-                else if (previous == 0) _textChart = 0;
-                _rimeSlice = null;
-                PrepareTextPage();
-                Motion.Start(EnterMotionKey, 280, Ease.OutCubic);
+                // 旧四档别名：400/401/402 = 今日/近7天/近30天,403 = 全部。
+                ApplyTextRangeChip(id == 403 ? 5 : id - 400);
                 return;
             }
             if (id == 404)   // 重新读取
             {
+                if (_textPageMode == 1) { RequestHanziData(true); return; }
                 _rimeStats = null;
                 _rimeSlice = null;
                 _rimeSliceRange = -1;
@@ -409,14 +421,15 @@ namespace KeyMouseStats
 
         private void ExportText()
         {
+            if (_textPageMode == 1 && _hanziView == null) { SetStatus("图鉴仍在准备，请稍后导出"); return; }
             DateTime from, to;
             TextRangeBounds(out from, out to);
             try
             {
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
                 string path = Path.Combine(desktop,
-                    string.Format("字符内容_{0:yyyyMMdd_HHmmss}.csv", DateTime.Now));
-                File.WriteAllText(path, RimeTextStats.Export(_rimeStats, from, to), new UTF8Encoding(true));
+                    string.Format((_textPageMode == 1 ? "汉字图鉴_" : "字符内容_") + "{0:yyyyMMdd_HHmmss}.csv", DateTime.Now));
+                File.WriteAllText(path, _textPageMode == 1 ? _hanziView.ExportCsv() : RimeTextStats.Export(_rimeStats, from, to), new UTF8Encoding(true));
                 ThemeMessage.Show(this, "已导出：\n" + path, "导出成功",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
@@ -434,6 +447,16 @@ namespace KeyMouseStats
                 ? _rimeSlice : new RimeSlice();
 
             BeginTextHoverGeometry();
+            PaintTextPageModes(g);
+            if (_textPageMode == 1)
+            {
+                PaintHanziWall(g);
+                CompleteTextHoverGeometry();
+                UpdateTextHover(false);
+                _hoverDetail = _textHoverText.Length > 0 ? _textHoverText : _hanziSnapshot == null ? _hanziStatus : _hanziSnapshot.Summary;
+                PaintHanziTooltip(g);
+                return;
+            }
             if (_rimeStats != null && _rimeStats.Missing)
             {
                 _textTopLabels.Clear();
@@ -452,7 +475,7 @@ namespace KeyMouseStats
             // 标签与分段托盘共用同一条 32 高的基线:旧版标签画在 Cy-28(70~94)、胶囊画在
             // Cy-37(61~85),两者中心差 9px,肉眼可见地不齐。
             float filterY = Cy - 44;                     // 托盘/标签同顶边,中心 = Cy-28
-            AppText(g, "统计区间", _fSmall, FilterInkColor(), new RectangleF(Cx, filterY, 70, 32), false);
+            AppText(g, "统计区间", _fSmall, FilterInkColor(), new RectangleF(Cx + 266, filterY, 70, 32), false);
             PaintTextRangeChips(g, Cx, filterY, Cw);
             // ---- 第一行:五张数字卡 ----
             float gap = 12;
@@ -483,7 +506,7 @@ namespace KeyMouseStats
             }
             else
             {
-                int calendarDays = TextRangeDays[_textRange];
+                int calendarDays = TextCalendarDays();
                 int denom = slice.ActiveDays > 0 ? slice.ActiveDays : Math.Max(1, calendarDays);
                 fourthLabel = "日均上屏字数";
                 fourthValue = slice.HasData ? Analysis.FmtCount((long)Math.Round(slice.Chars / (double)denom)) : "--";
@@ -624,10 +647,10 @@ namespace KeyMouseStats
         private RimeSlice PreviousSlice()
         {
             if (_rimeStats == null) return null;
-            int days = TextRangeDays[Math.Max(0, Math.Min(_textRange, TextRangeDays.Length - 1))];
-            if (days <= 0) return null;
+            if (_textRange == 5) return null;
             DateTime from, to;
             TextRangeBounds(out from, out to);
+            int days = Math.Max(1, (int)(to.Date - from.Date).TotalDays + 1);
             DateTime prevTo = from.AddDays(-1);
             DateTime prevFrom = prevTo.AddDays(-(days - 1));
             if (_rimeStats.FirstDay == null || prevTo < _rimeStats.FirstDay.Value) return null;
@@ -636,17 +659,13 @@ namespace KeyMouseStats
         }
 
         /// <summary>
-        /// 顶部时间区间筛选(今日 / 近 7 天 / 近 30 天 / 全部)。
-        /// 以前这里是自己画 4 颗 56×24、r7、无描边的小方块,直接压在页面原画上:
-        /// 既没有 PaintSegmentTray 的近不透明底板(亮部原画会透上来),选中字色又直接取 Cblue ——
-        /// 大侠主题下是暗红字压深棕底,实测 2.58:1。现在整组交给标准 PaintSegmentGroup:
-        /// 托盘底板、段圆角、未选中字色(FilterInkColor)、选中字色(ChipSelectedInk)全部复用同一套。
+        /// 顶部时间区间筛选(今日 / 近7天 / 近30天 / 本周 / 本月 / 全部)。
+        /// 与全站统一时间胶囊同一套几何、同一套标签与解析器。
         /// </summary>
         private void PaintTextRangeChips(Graphics g, float x, float y, float w)
         {
-            int[] ids = new int[TextRangeNames.Length];
-            for (int i = 0; i < ids.Length; i++) ids[i] = 400 + i;
-            PaintSegmentGroup(g, x + w - TextRangeTrayWidth, y, TextRangeTrayWidth, TextRangeNames, ids, _textRange, false);
+            PaintStatsRangeChips(g, x, y, StatsTimeRangeResolver.PrimaryOrder,
+                TextRangeAt(_textRange), TextRangeChipBase, x + w, false);
         }
 
         /// <summary>图表切换 chip:每日 / 时段。放在区间筛选左边。</summary>
@@ -1338,7 +1357,7 @@ namespace KeyMouseStats
         private void AddTextHit(RectangleF rect, int kind, int index)
         {
             _textBars.Add(rect);
-            _textBarKeys.Add(kind * 1000 + index);
+            _textBarKeys.Add(kind * TextHoverKeyStride + index);
             _textHoverGeometryDirty = true;
         }
 
@@ -1356,8 +1375,8 @@ namespace KeyMouseStats
             if (hit >= 0 && hit < _textBarKeys.Count)
             {
                 int key = _textBarKeys[hit];
-                kind = key / 1000;
-                index = key % 1000;
+                kind = key / TextHoverKeyStride;
+                index = key % TextHoverKeyStride;
             }
             string text = kind < 0 ? "" : TextHoverText(kind, index);
             bool changed = kind != _textHoverKind || index != _textHoverIndex
@@ -1371,10 +1390,11 @@ namespace KeyMouseStats
         /// <summary>悬停到某个元素时显示的一行明细。</summary>
         private string TextHoverText(int kind, int index)
         {
+            if (kind == 8) return index >= 0 && index < _hanziVisible.Count ? _hanziVisible[index].Detail : "";
             RimeSlice slice = _rimeSlice;
             if (slice == null || index < 0) return "";
             PrepareTextHoverTooltipCache();
-            int key = kind * 1000 + index;
+            int key = kind * TextHoverKeyStride + index;
             string cached;
             if (_textHoverTooltipCache.TryGetValue(key, out cached)) return cached;
             string result = BuildTextHoverText(kind, index, slice);
@@ -1534,6 +1554,7 @@ namespace KeyMouseStats
         /// <summary>页脚一句话:这页在看什么区间、数据从哪来、有没有被截断。</summary>
         private string TextFooterHint()
         {
+            if (_textPageMode == 1) return _hanziStatus;
             string range = TextRangeNames[Math.Max(0, Math.Min(_textRange, TextRangeNames.Length - 1))];
             if (_rimeStats == null) return "正在读取 Rime 上屏日志";
             if (_rimeStats.Missing) return "未找到 commit_log.csv · 本页只读该文件，程序不记录任何输入文字";
@@ -1543,6 +1564,9 @@ namespace KeyMouseStats
             string hint = range + " · ● Rime 日志已同步";
             if (_rimeStats.LastCommit != null)
                 hint += " · 最新 " + _rimeStats.LastCommit.Value.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            if (_textRange == 5)
+                hint += " · 全部仅读日志尾部 " + (RimeTextStats.TailBytes / (1024 * 1024)) + " MiB、最多 "
+                    + RimeTextStats.MaxCommits.ToString(CultureInfo.InvariantCulture) + " 条；汉字墙另走全文件读取";
             return hint;
         }
 
@@ -1558,10 +1582,10 @@ namespace KeyMouseStats
         /// <summary>Ctrl+C 复制的明细:一句话说清这页现在在看什么。</summary>
         private string BuildTextDetail(RimeSlice slice)
         {
-            if (slice == null || !slice.HasData) return "字符内容：" + TextRangeNames[Math.Max(0, Math.Min(_textRange, 3))] + " 没有上屏记录";
+            if (slice == null || !slice.HasData) return "字符内容：" + TextRangeNames[Math.Max(0, Math.Min(_textRange, TextRangeNames.Length - 1))] + " 没有上屏记录";
             List<KeyValuePair<int, long>> chars = slice.TopChars(3);
             StringBuilder text = new StringBuilder();
-            text.Append("字符内容 ").Append(TextRangeNames[Math.Max(0, Math.Min(_textRange, 3))]);
+            text.Append("字符内容 ").Append(TextRangeNames[Math.Max(0, Math.Min(_textRange, TextRangeNames.Length - 1))]);
             text.Append("：").Append(Analysis.FmtCount(slice.Chars)).Append(" 字 / ")
                 .Append(Analysis.FmtCount(slice.Commits)).Append(" 次上屏");
             if (slice.ActiveDays > 0)

@@ -19,6 +19,10 @@ namespace KeyMouseStats
         private DailyReport _dayReport;
         private bool _dayReportArchived;
         private DateTime _dayShown = DateTime.MinValue;
+        /// <summary>日报缓存对应的数据版本与构建时刻。选中今天时按版本轻量重建。</summary>
+        private long _dayReportRevision = -1;
+        private DateTime _dayReportBuiltUtc = DateTime.MinValue;
+        private DateTime _dayReportFullUtc = DateTime.MinValue;
         private RectangleF _dayPrevRect, _dayNextRect;
         private readonly List<RectangleF> _dayHoverRects = new List<RectangleF>();
         private readonly List<string> _dayHoverTexts = new List<string>();
@@ -31,9 +35,37 @@ namespace KeyMouseStats
         private void EnsureDayReport()
         {
             if (_dayShown == DateTime.MinValue) _dayShown = DefaultDay;
-            if (_dayReport != null && _dayReport.Day == _dayShown) return;
-            _dayReport = DailyReport.Build(_dayShown);
+            long revision = StatsRevision.Value;
+            bool cached = _dayReport != null && _dayReport.Day == _dayShown;
+            if (cached && !ShouldRefreshTodayReport(_dayShown, _dayReport.Day, revision,
+                    _dayReportRevision, DateTime.UtcNow, _dayReportBuiltUtc))
+                return;
+            DateTime now = DateTime.UtcNow;
+            if (cached && (now - _dayReportFullUtc).TotalSeconds < 30)
+            {
+                // 轻量刷新：只重读当天记录，Rime 字符沿用上次结果。
+                _dayReport = DailyReport.RefreshRecord(_dayReport);
+            }
+            else
+            {
+                _dayReport = DailyReport.Build(_dayShown);
+                _dayReportFullUtc = now;
+            }
+            _dayReportRevision = revision;
+            _dayReportBuiltUtc = now;
             _dayReportArchived = _dayReport != null && File.Exists(_dayReport.FilePath);
+        }
+
+        /// <summary>
+        /// 今天仍在写入：同一份缓存不能锁死到跨日。数据版本变化且距上次重建 ≥900ms 时重建，
+        /// 这样高频击键不会每个事件都重新读取 Rime 与基准。
+        /// </summary>
+        internal static bool ShouldRefreshTodayReport(DateTime shown, DateTime builtFor,
+            long revision, long seenRevision, DateTime utcNow, DateTime lastBuildUtc)
+        {
+            if (shown.Date != DateTime.Today || builtFor.Date != shown.Date) return false;
+            if (revision == seenRevision) return false;
+            return (utcNow - lastBuildUtc).TotalMilliseconds >= 900;
         }
 
         /// <summary>切到日报页/换日期时调用;绘制路径只消费已建好的报告。</summary>
@@ -388,6 +420,16 @@ namespace KeyMouseStats
             float hugBarY = (y + h - 40f) - 12f - blockH;      // 摘要两行之上
             float t = LayoutFrame.Clamp(growth / 420f, 0f, 1f);
             float barY = baseBarY + (hugBarY - baseBarY) * t;
+            // 卡片够高时下方还要放「构成明细」表和节奏行;表格只能用到节奏行之上,
+            // 构成条按需上移给表格腾出每行 ≥22 的空间,避免明细最后一行压到节奏行。
+            int compositionRows = 0;
+            for (int i = 0; i < r.Composition.Length; i++) if (r.Composition[i] > 0) compositionRows++;
+            float tableBottom = y + h - 100f;
+            if (growth > 80f && compositionRows > 0)
+            {
+                float roomyBarY = tableBottom - compositionRows * 22f - 22f - blockH;
+                if (barY > roomyBarY) barY = roomyBarY;
+            }
             if (barY < baseBarY) barY = baseBarY;
             if (total > 0)
             {
@@ -409,9 +451,7 @@ namespace KeyMouseStats
                 if (growth > 80f)
                 {
                     float tableTop = barY + 8f + legendGap + Math.Min(2, legendLines.Count) * lineStep + 22f;
-                    float tableBottom = y + h - 46f;
-                    int rows = 0;
-                    for (int i = 0; i < r.Composition.Length; i++) if (r.Composition[i] > 0) rows++;
+                    int rows = compositionRows;
                     if (rows > 0 && tableBottom - tableTop >= rows * 20f)
                     {
                         float rowH = Math.Min(30f, (tableBottom - tableTop) / rows);
