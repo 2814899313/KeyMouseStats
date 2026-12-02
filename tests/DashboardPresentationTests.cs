@@ -21,6 +21,12 @@ internal static class DashboardPresentationTests
 
     private static void Run()
     {
+        // Hosted CI desktops are often 1024x768, and WinForms clamps every window to
+        // SystemInformation.MaxWindowTrackSize. Shrink the simulated monitors on those
+        // machines instead of asserting sizes the OS will never grant. Large desktops
+        // keep the original 2K/4K geometry untouched.
+        Console.WriteLine("DashboardPresentationTests: screen " + Screen.PrimaryScreen.Bounds
+            + ", max window track " + TrackLimit());
         string sandbox = Path.Combine(Path.GetTempPath(), "opencode", "kms-presentation-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(sandbox);
         string previousData = Store.DataDirectory;
@@ -44,11 +50,11 @@ internal static class DashboardPresentationTests
 
             foreach (float scale in new float[] { 1f, 1.5f, 1.75f, 2f })
             {
-                Rectangle work = new Rectangle(-2560, 48, 2560, 1392);
+                Rectangle work = FitToTrack(new Rectangle(-2560, 48, 2560, 1392));
                 CheckPlacement(work, scale, 0, 0, false);
                 CheckPlacement(work, scale, 1280, 800, false);
                 CheckPlacement(work, scale, 1280, 800, true);
-                CheckPlacement(new Rectangle(0, -1040, 1920, 1040), scale, 0, 0, false);
+                CheckPlacement(FitToTrack(new Rectangle(0, -1040, 1920, 1040)), scale, 0, 0, false);
             }
             CheckReopen(false);
             CheckReopen(true);
@@ -108,13 +114,13 @@ internal static class DashboardPresentationTests
         Dashboard form = new Dashboard();
         try
         {
-            form.PrepareForShow(new Rectangle(-2560, 32, 2560, 1408), 1.5f);
+            form.PrepareForShow(FitToTrack(new Rectangle(-2560, 32, 2560, 1408)), 1.5f);
             Bitmap oldCache = (Bitmap)Get(form, "_sceneCache");
-            form.PrepareForShow(new Rectangle(-2560, 32, 2560, 1408), 1.5f);
+            form.PrepareForShow(FitToTrack(new Rectangle(-2560, 32, 2560, 1408)), 1.5f);
             Check(!object.ReferenceEquals(oldCache, Get(form, "_sceneCache")), "same-size reopening discards the old scene");
             CheckCache(form, "same-size reopen");
             oldCache = (Bitmap)Get(form, "_sceneCache");
-            Rectangle work = new Rectangle(0, 48, 1920, 1032);
+            Rectangle work = FitToTrack(new Rectangle(0, 48, 1920, 1032));
             form.PrepareForShow(work, 1.75f);
             Check(!object.ReferenceEquals(oldCache, Get(form, "_sceneCache")), "monitor/DPI change discards the old scene");
             Check(work.Contains(form.Bounds), "reopened window fits the new monitor");
@@ -205,12 +211,12 @@ internal static class DashboardPresentationTests
 
     private static void CheckDragDpiCacheSequence()
     {
-        SetMemory(1200, 800, false);
+        SetFittingMemory(1200, 800);
         Dashboard form = new Dashboard();
         IntPtr memory = Marshal.AllocHGlobal(16);
         try
         {
-            form.PrepareForShow(new Rectangle(0, 48, 1920, 1032), 1f);
+            form.PrepareForShow(FitToTrack(new Rectangle(0, 48, 1920, 1032)), 1f);
             Bitmap previous = (Bitmap)Get(form, "_sceneCache");
             Check(previous.PixelFormat == PixelFormat.Format32bppPArgb, "scene cache uses opaque premultiplied pixels");
 
@@ -297,8 +303,8 @@ internal static class DashboardPresentationTests
             Check(form.FullRefreshCount + form.LocalRefreshCount == refreshes && (long)Get(form, "_seenDataRevision") == seen,
                 "queued clock tick neither invalidates nor consumes data changes during a visible drag");
 
-            Rectangle[] monitors = { new Rectangle(-2560, 0, 2560, 1392), new Rectangle(0, -720, 1280, 720),
-                new Rectangle(1920, 48, 2560, 1392), new Rectangle(0, 0, 1920, 1080) };
+            Rectangle[] monitors = { FitToTrack(new Rectangle(-2560, 0, 2560, 1392)), FitToTrack(new Rectangle(0, -720, 1280, 720)),
+                FitToTrack(new Rectangle(1920, 48, 2560, 1392)), FitToTrack(new Rectangle(0, 0, 1920, 1080)) };
             int[] dpis = { 144, 192, 168, 96 };
             int observed = 0;
             EventHandler checkDuringBounds = delegate
@@ -366,8 +372,10 @@ internal static class DashboardPresentationTests
         Dashboard form = new Dashboard();
         try
         {
-            Screen screen = Screen.FromPoint(Cursor.Position);
-            form.PrepareForShow(screen);
+            // Keep the normal window smaller than the physical screen so the rounded
+            // Region branch is reachable even when a CI desktop is 1024x768 with no taskbar.
+            Rectangle work = FitToTrack(new Rectangle(0, 0, 960, 680));
+            form.PrepareForShow(work, 1f);
             Check(form.Region != null, "normal window retains its rounded Region");
             int changes = 0;
             form.RegionChanged += delegate { changes++; };
@@ -378,9 +386,10 @@ internal static class DashboardPresentationTests
             Check(form.Region == null, "custom maximize uses a rectangular Region");
             Call(form, "ToggleMaximize");
             Check(form.Region != null, "restore recreates rounded corners");
+            Screen screen = Screen.FromControl(form);
             form.Bounds = screen.Bounds;
             Check(form.Region == null, "fullscreen bounds use a rectangular Region");
-            form.Bounds = new Rectangle(screen.WorkingArea.Location, new Size(1200, 800));
+            form.Bounds = work;
             Call(form, "ApplyWindowRegion");
             form.WindowState = FormWindowState.Maximized;
             Call(form, "ApplyWindowRegion");
@@ -391,11 +400,11 @@ internal static class DashboardPresentationTests
 
     private static void CheckFailedSceneSwap()
     {
-        SetMemory(1200, 800, true);
+        SetFittingMemory(1200, 800);
         Dashboard form = new Dashboard();
         try
         {
-            form.PrepareForShow(new Rectangle(0, 0, 1920, 1040), 1f);
+            form.PrepareForShow(FitToTrack(new Rectangle(0, 0, 1920, 1040)), 1f);
             Bitmap old = (Bitmap)Get(form, "_sceneCache");
             Color oldCenter = old.GetPixel(old.Width / 2, old.Height / 2);
             Font title = (Font)Get(form, "_fH2");
@@ -447,7 +456,7 @@ internal static class DashboardPresentationTests
             form.Show();
             form.WindowState = FormWindowState.Maximized;
             InvokeWndProc(form, 0x0231, IntPtr.Zero, IntPtr.Zero);
-            Rectangle suggested = new Rectangle(-2560, 0, 2560, 1392);
+            Rectangle suggested = FitToTrack(new Rectangle(-2560, 0, 2560, 1392));
             Marshal.Copy(new int[] { suggested.Left, suggested.Top, suggested.Right, suggested.Bottom }, 0, memory, 4);
             InvokeWndProc(form, 0x02E0, (IntPtr)(144 | (144 << 16)), memory);
             Check(form.WindowState == FormWindowState.Maximized && form.Region == null,
@@ -571,6 +580,43 @@ internal static class DashboardPresentationTests
         Store.WindowMaximized = maximized;
     }
 
+    /// <summary>Leave room above the restored size so a later resize still changes the window on small CI desktops.</summary>
+    private static void SetFittingMemory(int width, int height)
+    {
+        Size max = TrackLimit();
+        int fitWidth = max.Width > 240 ? Math.Min(width, max.Width - 240) : width;
+        int fitHeight = max.Height > 160 ? Math.Min(height, max.Height - 160) : height;
+        SetMemory(Math.Max(640, fitWidth), Math.Max(480, fitHeight), false);
+    }
+
+    /// <summary>
+    /// WinForms refuses to size a window past SystemInformation.MaxWindowTrackSize, which is
+    /// derived from the physical desktop. Hosted CI desktops are small, so cap simulated work
+    /// areas to that ceiling; a 2K desktop keeps the original rectangles unchanged.
+    /// KMS_TEST_MAX_TRACK=1040x780 lets a local run exercise the small-desktop path.
+    /// </summary>
+    private static Rectangle FitToTrack(Rectangle rect)
+    {
+        Size max = TrackLimit();
+        if (max.Width > 0 && rect.Width > max.Width) rect.Width = max.Width;
+        if (max.Height > 0 && rect.Height > max.Height) rect.Height = max.Height;
+        return rect;
+    }
+
+    private static Size TrackLimit()
+    {
+        string raw = Environment.GetEnvironmentVariable("KMS_TEST_MAX_TRACK");
+        if (!string.IsNullOrEmpty(raw))
+        {
+            string[] parts = raw.Split(new char[] { 'x', 'X' });
+            int width, height;
+            if (parts.Length == 2 && int.TryParse(parts[0], out width) && int.TryParse(parts[1], out height)
+                && width > 0 && height > 0)
+                return new Size(width, height);
+        }
+        return SystemInformation.MaxWindowTrackSize;
+    }
+
     private static object Get(Dashboard form, string field) { return typeof(Dashboard).GetField(field, Private).GetValue(form); }
     private static void Set(Dashboard form, string field, object value) { typeof(Dashboard).GetField(field, Private).SetValue(form, value); }
     private static void Call(Dashboard form, string method, params object[] args) { typeof(Dashboard).GetMethod(method, Private).Invoke(form, args); }
@@ -591,6 +637,10 @@ internal static class DashboardPresentationTests
     private static void Check(bool ok, string message)
     {
         checks++;
-        if (!ok) throw new Exception(message);
+        if (!ok)
+        {
+            Console.WriteLine("DashboardPresentationTests check failed: " + message);
+            throw new Exception(message);
+        }
     }
 }
