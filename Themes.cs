@@ -251,18 +251,28 @@ namespace KeyMouseStats
         private readonly RectangleF[] _themeRects = new RectangleF[ArtTheme.All.Length];
         private RectangleF _customThemeRect;
         private bool _customThemeHover;
+        private float ThemePickerLabelTop
+        {
+            get { return FrameH < 600f ? FrameH - 100f : 490f; }
+        }
+
+        private float ThemePickerDotTop
+        {
+            get { return FrameH < 600f ? FrameH - 68f : 522f; }
+        }
+
         private void PaintThemePicker(Graphics g)
         {
             PointF mouse = ToBase(_mouse);
             string name = CustomArt.Active ? CustomThemeStore.ActiveNameOr("自定义皮肤")
                 : GujianArt.Active ? "琴心剑魄" : EuroTruckArt.Active ? "长途之路" : WuxiaArt.Active ? "碧血丹心" : ThemeShortName(ArtTheme.Validate(Store.ThemeId));
 #if CLEAN_EDITION
-            AppText(g, "外观 · " + (CustomArt.Active ? name : "清爽版"), _fSmall, Ctext, new RectangleF(24, 490, 132, 24), false);
-            AppText(g, CustomArt.Active ? "自定义壁纸 · " + CustomThemeStore.ActiveDim + "%" : "轻量基础界面", _fAxis, Csub, new RectangleF(24, 513, 132, 18), false);
+            AppText(g, "外观 · " + (CustomArt.Active ? name : "清爽版"), _fSmall, Ctext, new RectangleF(24, ThemePickerLabelTop, 132, 24), false);
+            AppText(g, CustomArt.Active ? "自定义壁纸 · " + CustomThemeStore.ActiveDim + "%" : "轻量基础界面", _fAxis, Csub, new RectangleF(24, ThemePickerLabelTop + 23, 132, 18), false);
 #else
             for (int i = 0; i < ArtTheme.All.Length; i++)
             {
-                RectangleF r = new RectangleF(24 + i % 7 * 19, 522 + i / 7 * 24, 14, 14);
+                RectangleF r = new RectangleF(24 + i % 7 * 19, ThemePickerDotTop + i / 7 * 24, 14, 14);
                 _themeRects[i] = new RectangleF(r.X-2,r.Y-3,18,20);
                 ArtTheme theme = ArtTheme.All[i];
                 bool selected=Store.ThemeId==i && !CustomArt.Active;
@@ -273,7 +283,7 @@ namespace KeyMouseStats
                 if (_themeRects[i].Contains(mouse)) name = ThemeShortName(i);
             }
             if (CustomArt.Active && !_customThemeHover) name = CustomThemeStore.ActiveNameOr("自定义皮肤");
-            AppText(g, "外观 · " + name, _fSmall, Csub, new RectangleF(24, 490, 132, 24), false);
+            AppText(g, "外观 · " + name, _fSmall, Csub, new RectangleF(24, ThemePickerLabelTop, 132, 24), false);
 #endif
             PaintCustomThemeDot(g, mouse);
         }
@@ -281,7 +291,7 @@ namespace KeyMouseStats
         private void PaintCustomThemeDot(Graphics g, PointF mouse)
         {
             int index = ArtTheme.All.Length;
-            RectangleF r = new RectangleF(24 + index % 7 * 19, 522 + index / 7 * 24, 14, 14);
+            RectangleF r = new RectangleF(24 + index % 7 * 19, ThemePickerDotTop + index / 7 * 24, 14, 14);
             _customThemeRect = new RectangleF(r.X - 2, r.Y - 3, 20, 20);
             _customThemeHover = _customThemeRect.Contains(mouse);
             bool active = CustomArt.Active;
@@ -315,6 +325,7 @@ namespace KeyMouseStats
         }
         private void RefreshThemeSurfaces()
         {
+            InsightSemanticColors.Invalidate();
             BackColor = Cbg;
             if (_healthEditHost != null) _healthEditHost.SetScale(_s);
             if (_healthInfoHost != null) _healthInfoHost.SetScale(_s);

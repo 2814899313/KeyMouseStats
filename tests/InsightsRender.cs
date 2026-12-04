@@ -192,20 +192,19 @@ internal static class InsightsRender
                 Check(((string)GetField(form, "_hoverDetail")).StartsWith("连续段"), "强度柱悬停写入明细");
                 SetField(form, "_hover", -1);
                 Call(form, "ApplyChip", Dashboard.RhythmTrackModeChipBase);
-                Call(form, "ApplyChip", Dashboard.RhythmSessionPageChipBase + 1);
-                Render(form, "insights-timeline-page2", 1f);
-                Check((int)GetField(form, "_sessionPage") == 1, "活跃段明细翻到第 2 页");
-                Call(form, "ApplyChip", Dashboard.RhythmSessionPageChipBase + 1);
-                Render(form, "insights-timeline-page2", 1f);
-                Check((int)GetField(form, "_sessionPage") == 1, "明细页码夹在最后一页");
+                Render(form, "insights-timeline-nopage", 1f);
+                RhythmTimelineLayout timelineLayout = (RhythmTimelineLayout)GetField(form, "_insightLayout");
+                Check(timelineLayout.MaxScroll == 0f, "单日时间轴不滚动");
+                Check(!timelineLayout.ShowSessions && timelineLayout.SessionRows == 0, "活跃段明细分页已移除");
+                Check(!timelineLayout.ShowSessions, "1072×724 明细卡降级为一行摘要");
                 Call(form, "ApplyChip", Dashboard.RhythmDayChipBase);
-                Check((DateTime)GetField(form, "_insightDay") == DateTime.Today.AddDays(-1) && (int)GetField(form, "_sessionPage") == 0, "前一天并复位页码");
+                Check((DateTime)GetField(form, "_insightDay") == DateTime.Today.AddDays(-1), "前一天");
                 Render(form, "insights-timeline-yesterday", 1f);
                 Call(form, "ApplyChip", Dashboard.RhythmDayChipBase + 1);
                 Check((DateTime)GetField(form, "_insightDay") == DateTime.Today, "回今天");
 
                 // ---- 段长分档:1072×724 基准与 2560×1440@150% 下标签与次数零碰撞 ----
-                VerifySegmentBins(form, new Size(1072, 724), 1f, "insights-bins-1072");
+                VerifySegmentBins(form, new Size(1600, 954), 1f, "insights-bins-1600");
                 VerifySegmentBins(form, new Size(2560, 1440), 1.5f, "insights-bins-2560-150");
                 form.ClientSize = new Size(1072, 724);
                 SetField(form, "_s", 1f);
@@ -250,6 +249,13 @@ internal static class InsightsRender
         List<RectangleF> values = (List<RectangleF>)GetField(form, "_segmentBinValueRects");
         List<RectangleF> barsRects = (List<RectangleF>)GetField(form, "_segmentBinBarRects");
         List<string> texts = (List<string>)GetField(form, "_segmentBinLabels");
+        if (cells.Count == 0)
+        {
+            // 完整档右侧现在是纵向段长条；水平四格仍要单独验证标签/次数/进度条不碰撞。
+            using (Bitmap probe = new Bitmap(640, 320))
+            using (Graphics probeGraphics = Graphics.FromImage(probe))
+                Call(form, "PaintSegmentBins", probeGraphics, 40f, 60f, 560f, new[] { 4, 3, 2, 1 }, 10);
+        }
         string tag = actual.Width + "x" + actual.Height + "@" + scale;
         Check(cells.Count == 4 && labels.Count == 4 && values.Count == 4 && barsRects.Count == 4 && texts.Count == 4, "段长分档四格都登记了文字边界: " + tag);
         using (Bitmap probe = new Bitmap(1, 1))

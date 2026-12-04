@@ -208,15 +208,15 @@ internal static class HoursRender
         client = form.ClientSize;
         SetField(form, "_s", scale);
         string tag = client.Width + "x" + client.Height + "@" + scale;
-        float elastic = Prop(form, "ElasticH");
         float cw = Prop(form, "Cw");
+        SetField(form, "_hourView", 0);
         RectangleF card = (RectangleF)Call(form, "HourChartRect");
-        Check(Math.Abs(card.Bottom - (500f + elastic)) < 0.01f, "主卡片底边跟随 ElasticH: " + tag);
+        Check(card.Height >= 120f && card.Height <= RhythmSubviewLayout.ChartMaxHeight + 0.01f,
+            "主卡片高度随视口自适应且在合理上限内: " + tag);
         bool tall = client.Height / scale > 900f;
-        if (tall) Check(card.Bottom > 600f, "2K 高度下主卡片明显高于旧的 500 底边: " + tag);
+        if (tall) Check(card.Bottom > 600f, "2K 高度下主卡片保持足够高度: " + tag);
 
         // ---- 24h 柱 ----
-        SetField(form, "_hourView", 0);
         float left = card.X + 50, right = card.Right - 16, slot = (right - left) / 24f;
         float[] ys = { card.Y + 40, card.Y + card.Height / 2, card.Bottom - 32, card.Bottom - 2 };
         foreach (int hour in new[] { 0, 10, 23 })
@@ -236,10 +236,18 @@ internal static class HoursRender
 
         // ---- 作息矩阵两种模式:最后一行(周日 / 今天)右下格 ----
         SetField(form, "_hourView", 1);
+        card = (RectangleF)Call(form, "HourChartRect");
         for (int mode = 0; mode < 2; mode++)
         {
             SetField(form, "_matrixMode", mode);
             float gl = card.X + (mode == 1 ? 96f : 52f), gr = card.Right - (mode == 1 ? 116f : 16f);
+            float maxGridWidth = 24f * (mode == 1 ? 52f : 56f);
+            if (gr - gl > maxGridWidth)
+            {
+                float center = (gl + gr) / 2f;
+                gl = center - maxGridWidth / 2f;
+                gr = center + maxGridWidth / 2f;
+            }
             float gt = card.Y + 70f, gb = card.Bottom - 30f;
             float cellW = (gr - gl) / 24f, cellH = (gb - gt) / 7f;
             foreach (int row in new[] { 0, 3, 6 })

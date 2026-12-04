@@ -18,6 +18,8 @@ namespace KeyMouseStats
             _ids = ids;
         }
 
+        internal int Count { get { return _rects.Count; } }
+
         internal void BeginFrame()
         {
             _rects.Clear();

@@ -63,8 +63,14 @@ internal static class DailyReportLayoutTests
     }
     static void Render(Dashboard f,string name,float scale)
     {
+        ThemeImages.EnsureTheme();
+        if(ThemeImages.Loading)throw new Exception("Daily report theme is still loading");
+        Set(f,"_statusUntil",DateTime.MinValue);
+        Size client=new Size((int)(1072*scale),(int)(724*scale));
+        f.ClientSize=client;
+        client=f.ClientSize;
         Set(f,"_s",scale);
-        using(Bitmap b=new Bitmap((int)(1072*scale),(int)(724*scale)))
+        using(Bitmap b=new Bitmap(client.Width,client.Height))
         using(Graphics g=Graphics.FromImage(b))
         {
             typeof(Dashboard).GetMethod("OnPaint",P).Invoke(f,new object[]{new PaintEventArgs(g,new Rectangle(Point.Empty,b.Size))});

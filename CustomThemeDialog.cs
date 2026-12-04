@@ -325,12 +325,17 @@ namespace KeyMouseStats
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            ApplyTitleBarTheme(Handle, true);
+        }
+
+        internal static void ApplyTitleBarTheme(IntPtr handle, bool useDark)
+        {
             // 原生标题栏也压成深色(Windows 10 1809+);旧系统忽略返回值即可。
             try
             {
-                int dark = 1;
-                if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0)
-                    DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(int));
+                int dark = useDark ? 1 : 0;
+                if (DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
             }
             catch
             {
@@ -1051,16 +1056,20 @@ namespace KeyMouseStats
         }
 
         /// <summary>紧凑深色下拉选择器。完全自绘,不再出现原生 ComboBox 的白色按钮方块。</summary>
-        private sealed class DarkSelect : Control
+        internal sealed class DarkSelect : Control
         {
             internal readonly List<string> Items = new List<string>();
             internal event EventHandler SelectedIndexChanged;
             internal float UiScale = 1f;
+            internal bool FollowAppTheme { get; set; }
             private int _selectedIndex = -1;
             private bool _hover;
+            private bool _pressed;
             private bool _open;
             private bool _disposing;
             private ContextMenuStrip _menu;
+            private string _search = "";
+            private int _lastSearchTick;
 
             internal DarkSelect()
             {
@@ -1068,6 +1077,7 @@ namespace KeyMouseStats
                     | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
                 BackColor = InputBg;
                 ForeColor = TextColor;
+                AccessibleRole = AccessibleRole.ComboBox;
                 TabStop = true;
                 Cursor = Cursors.Hand;
             }
@@ -1095,6 +1105,8 @@ namespace KeyMouseStats
                     if (next >= Items.Count) next = Items.Count - 1;
                     if (next == _selectedIndex) return;
                     _selectedIndex = next;
+                    Text = SelectedText;
+                    AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
                     Invalidate();
                     if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty);
                 }
@@ -1105,6 +1117,32 @@ namespace KeyMouseStats
                 get { return _selectedIndex >= 0 && _selectedIndex < Items.Count ? Items[_selectedIndex] : ""; }
             }
 
+            protected override AccessibleObject CreateAccessibilityInstance()
+            {
+                return new SelectAccessibleObject(this);
+            }
+
+            private sealed class SelectAccessibleObject : ControlAccessibleObject
+            {
+                private readonly DarkSelect _owner;
+                internal SelectAccessibleObject(DarkSelect owner) : base(owner) { _owner = owner; }
+                public override string Value
+                {
+                    get { return _owner.SelectedText; }
+                    set
+                    {
+                        int index = _owner.Items.IndexOf(value);
+                        if (_owner.Enabled && index >= 0) _owner.SelectedIndex = index;
+                    }
+                }
+                public override string DefaultAction { get { return _owner._open ? "收起" : "展开"; } }
+                public override AccessibleStates State
+                {
+                    get { return base.State | (_owner._open ? AccessibleStates.Expanded : AccessibleStates.Collapsed); }
+                }
+                public override void DoDefaultAction() { if (_owner.Enabled) _owner.ShowMenu(); }
+            }
+
             private int S(int value)
             {
                 return (int)Math.Round(value * UiScale);
@@ -1112,6 +1150,7 @@ namespace KeyMouseStats
 
             private Color Backdrop()
             {
+                if (FollowAppTheme) return Parent == null ? ArtTheme.Current.Background : Parent.BackColor;
                 Control parent = Parent;
                 if (parent == null || parent.ClientSize.Height <= 0) return ShellBg;
                 double position = (Top + Height / 2.0) / parent.ClientSize.Height;
@@ -1123,18 +1162,28 @@ namespace KeyMouseStats
                 Graphics g = e.Graphics;
                 g.Clear(Backdrop());
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                ArtTheme theme = ArtTheme.Current;
+                Color fill = FollowAppTheme ? theme.Card : InputBg;
+                Color accent = FollowAppTheme ? theme.Accent : Accent;
+                Color muted = FollowAppTheme ? theme.Muted : MutedColor;
+                Color ink = FollowAppTheme ? theme.Text : ForeColor;
+                Color line = FollowAppTheme ? theme.Line : LineColor;
+                Color disabled = FollowAppTheme ? ArtTheme.Mix(fill, theme.Text, .04) : DisabledFill;
+                if (Enabled && (_hover || _pressed || _open))
+                    fill = ArtTheme.Mix(fill, accent, _pressed ? .24 : .12);
                 Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (GraphicsPath path = Rounded(rect, S(6)))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, S(8)))
                 {
-                    using (SolidBrush brush = new SolidBrush(Enabled ? InputBg : DisabledFill)) g.FillPath(brush, path);
-                    Color border = !Enabled ? DisabledBorder : _open || Focused ? Accent : _hover ? MutedColor : LineColor;
+                    using (SolidBrush brush = new SolidBrush(Enabled ? fill : disabled)) g.FillPath(brush, path);
+                    Color border = !Enabled ? (FollowAppTheme ? line : DisabledBorder)
+                        : _open || Focused ? accent : _hover ? muted : line;
                     using (Pen pen = new Pen(border, 1f)) g.DrawPath(pen, path);
                 }
                 Rectangle textRect = new Rectangle(S(9), 0, Math.Max(1, Width - S(30)), Height);
-                TextRenderer.DrawText(g, SelectedText, Font, textRect, Enabled ? ForeColor : DisabledText,
+                TextRenderer.DrawText(g, SelectedText, Font, textRect, Enabled ? ink : FollowAppTheme ? muted : DisabledText,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 int cx = Width - S(13), cy = Height / 2;
-                using (Pen arrow = new Pen(Enabled ? MutedColor : DisabledBorder, Math.Max(1f, 1.4f * UiScale)))
+                using (Pen arrow = new Pen(Enabled || FollowAppTheme ? muted : DisabledBorder, Math.Max(1f, 1.4f * UiScale)))
                 {
                     arrow.StartCap = arrow.EndCap = LineCap.Round;
                     g.DrawLine(arrow, cx - S(3), cy - S(2), cx, cy + S(2));
@@ -1161,12 +1210,50 @@ namespace KeyMouseStats
                 base.OnMouseDown(e);
                 if (!Enabled || e.Button != MouseButtons.Left) return;
                 Focus();
+                _pressed = true;
                 ShowMenu();
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                base.OnMouseUp(e);
+                _pressed = false;
+                Invalidate();
+            }
+
+            protected override void OnMouseCaptureChanged(EventArgs e)
+            {
+                base.OnMouseCaptureChanged(e);
+                _pressed = false;
+                Invalidate();
+            }
+
+            protected override void OnEnabledChanged(EventArgs e)
+            {
+                base.OnEnabledChanged(e);
+                if (!Enabled && _menu != null) _menu.Close();
+                Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+
+            protected override void OnVisibleChanged(EventArgs e)
+            {
+                base.OnVisibleChanged(e);
+                if (!Visible && _menu != null) _menu.Close();
+            }
+
+            protected override void ScaleControl(SizeF factor, BoundsSpecified specified)
+            {
+                if (FollowAppTheme) UiScale *= factor.Width;
+                base.ScaleControl(factor, specified);
             }
 
             protected override bool IsInputKey(Keys keyData)
             {
-                if (keyData == Keys.Space || keyData == Keys.Enter || keyData == Keys.Up || keyData == Keys.Down) return true;
+                Keys key = keyData & Keys.KeyCode;
+                if (key == Keys.F4 && (keyData & Keys.Modifiers) != Keys.None) return base.IsInputKey(keyData);
+                if (key == Keys.Space || key == Keys.Enter || key == Keys.Up || key == Keys.Down
+                    || key == Keys.Home || key == Keys.End || key == Keys.PageUp || key == Keys.PageDown || key == Keys.F4) return true;
                 return base.IsInputKey(keyData);
             }
 
@@ -1174,7 +1261,8 @@ namespace KeyMouseStats
             {
                 base.OnKeyDown(e);
                 if (!Enabled) return;
-                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || (e.KeyCode == Keys.F4 && e.Modifiers == Keys.None)
+                    || (e.Alt && (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)))
                 {
                     ShowMenu();
                     e.Handled = true;
@@ -1189,11 +1277,58 @@ namespace KeyMouseStats
                     SelectedIndex = Math.Max(0, _selectedIndex - 1);
                     e.Handled = true;
                 }
+                else if (e.KeyCode == Keys.Home || e.KeyCode == Keys.End)
+                {
+                    SelectedIndex = e.KeyCode == Keys.Home ? 0 : Items.Count - 1;
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown)
+                {
+                    SelectedIndex = Math.Max(0, Math.Min(Items.Count - 1,
+                        _selectedIndex + (e.KeyCode == Keys.PageUp ? -7 : 7)));
+                    e.Handled = true;
+                }
+                if (e.Handled) e.SuppressKeyPress = true;
+            }
+
+            protected override void OnKeyPress(KeyPressEventArgs e)
+            {
+                base.OnKeyPress(e);
+                if (!Enabled || char.IsControl(e.KeyChar) || Items.Count == 0) return;
+                int tick = Environment.TickCount;
+                string letter = e.KeyChar.ToString();
+                _search = unchecked(tick - _lastSearchTick) > 1000 ? letter : _search + letter;
+                _lastSearchTick = tick;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    for (int offset = 1; offset <= Items.Count; offset++)
+                    {
+                        int index = (_selectedIndex + offset) % Items.Count;
+                        if (!Items[index].StartsWith(_search, StringComparison.CurrentCultureIgnoreCase)) continue;
+                        SelectedIndex = index;
+                        e.Handled = true;
+                        return;
+                    }
+                    _search = letter;
+                }
+                e.Handled = true;
+            }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                if (Focused && Enabled && !_open && e.Delta != 0)
+                {
+                    SelectedIndex = Math.Max(0, Math.Min(Items.Count - 1,
+                        _selectedIndex - Math.Sign(e.Delta)));
+                    HandledMouseEventArgs handled = e as HandledMouseEventArgs;
+                    if (handled != null) handled.Handled = true;
+                }
+                base.OnMouseWheel(e);
             }
 
             private void ShowMenu()
             {
-                if (Items.Count == 0 || IsDisposed) return;
+                if (!Enabled || Items.Count == 0 || IsDisposed || _disposing) return;
                 if (_menu != null && _menu.Visible)
                 {
                     _menu.Close();
@@ -1206,24 +1341,28 @@ namespace KeyMouseStats
                 }
                 if (_menu == null)
                 {
-                    _menu = new ContextMenuStrip();
-                    _menu.Renderer = new DarkMenuRenderer();
-                    _menu.BackColor = InputBg;
-                    _menu.ForeColor = TextColor;
+                    _menu = new SelectMenu(this);
                     _menu.ShowImageMargin = false;
                     _menu.ShowCheckMargin = false;
                     _menu.AutoSize = false;
                     _menu.Closed += delegate
                     {
                         _open = false;
+                        _pressed = false;
                         if (!IsDisposed && !_disposing) Invalidate();
                     };
                 }
+                _menu.Renderer = FollowAppTheme ? (ToolStripRenderer)new ThemedContextMenuRenderer() : new DarkMenuRenderer();
+                _menu.BackColor = FollowAppTheme ? ArtTheme.Current.Card : InputBg;
+                _menu.ForeColor = FollowAppTheme ? ArtTheme.Current.Text : TextColor;
                 _menu.Font = Font;
                 _menu.Width = Math.Max(Width, S(80));
                 int itemHeight = S(26);
-                _menu.Height = Math.Min(Items.Count, 7) * itemHeight + 4;
-                _menu.Items.Clear();
+                int visibleItems = FollowAppTheme
+                    ? Math.Max(1, (Screen.FromControl(this).WorkingArea.Height - S(32)) / itemHeight) : 7;
+                _menu.Height = Math.Min(Items.Count, visibleItems) * itemHeight + 4;
+                // Clear 不释放旧菜单项及其 Click 委托;反复展开时逐项释放。
+                while (_menu.Items.Count > 0) _menu.Items[0].Dispose();
                 for (int i = 0; i < Items.Count; i++)
                 {
                     int index = i;
@@ -1232,8 +1371,8 @@ namespace KeyMouseStats
                     item.AutoSize = false;
                     item.Width = _menu.Width - 2;
                     item.Height = itemHeight;
-                    item.ForeColor = TextColor;
-                    item.BackColor = InputBg;
+                    item.ForeColor = _menu.ForeColor;
+                    item.BackColor = _menu.BackColor;
                     item.Font = Font;
                     item.Click += delegate
                     {
@@ -1244,23 +1383,37 @@ namespace KeyMouseStats
                 _open = true;
                 Invalidate();
                 _menu.Show(this, new Point(0, Height + 2));
+                if (_selectedIndex >= 0) _menu.Items[_selectedIndex].Select();
             }
 
             protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
             protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
-            private static GraphicsPath Rounded(Rectangle rect, float radius)
+            /// <summary>菜单的 Tab 在 KeyDown 前就被处理,必须在对话键入口转交给窗体。</summary>
+            private sealed class SelectMenu : ContextMenuStrip
             {
-                GraphicsPath path = new GraphicsPath();
-                float d = Math.Max(2f, radius * 2f);
-                if (d > rect.Width) d = rect.Width;
-                if (d > rect.Height) d = rect.Height;
-                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                return path;
+                private readonly DarkSelect _owner;
+                internal SelectMenu(DarkSelect owner) { _owner = owner; }
+
+                protected override bool ProcessDialogKey(Keys keyData)
+                {
+                    Keys key = keyData & Keys.KeyCode;
+                    if (key == Keys.Tab)
+                    {
+                        Close(ToolStripDropDownCloseReason.Keyboard);
+                        Control container = (Control)_owner.FindForm() ?? _owner.Parent;
+                        if (container != null)
+                            container.SelectNextControl(_owner, (keyData & Keys.Shift) == 0, true, true, true);
+                        return true;
+                    }
+                    if (keyData == Keys.F4 || ((keyData & Keys.Alt) != 0 && (key == Keys.Up || key == Keys.Down)))
+                    {
+                        Close(ToolStripDropDownCloseReason.Keyboard);
+                        _owner.Focus();
+                        return true;
+                    }
+                    return base.ProcessDialogKey(keyData);
+                }
             }
         }
 

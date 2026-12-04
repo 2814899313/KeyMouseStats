@@ -37,6 +37,13 @@ internal static class PreferencesRender
                     select.Invoke(dialog, new object[] { group });
                     dialog.PerformLayout();
                     Application.DoEvents();
+                    if (group == 3)
+                    {
+                        Label storageTotal = (Label)typeof(PreferencesCenter).GetField("_storageTotal", Private).GetValue(dialog);
+                        if (storageTotal.Text.IndexOf(root, StringComparison.OrdinalIgnoreCase) < 0)
+                            throw new Exception("Storage summary no longer contains the fixture path");
+                        storageTotal.Text = storageTotal.Text.Replace(root, "（示例路径）");
+                    }
                     using (Bitmap bitmap = new Bitmap(900, 640))
                     {
                         dialog.DrawToBitmap(bitmap, new Rectangle(0, 0, 900, 640));

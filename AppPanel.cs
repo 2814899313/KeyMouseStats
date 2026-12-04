@@ -18,6 +18,7 @@ namespace KeyMouseStats
         private bool _appsByWindow;
         private bool _onlyUnclassified;
         private int _appCategory = -1;
+        private static readonly int[] AppCategoryOrder = { 0, 5, 1, 2, 3, 4, 6, 7, 8, 9 };
         private readonly List<RectangleF> _appCategoryRects = new List<RectangleF>();
         private readonly List<int> _appCategoryValues = new List<int>();
         private readonly Dictionary<string, Bitmap> _appIconCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
@@ -154,7 +155,7 @@ namespace KeyMouseStats
 
             menu.Items.Add(new ToolStripMenuItem(row.Window == null ? "应用默认用途（保留窗口规则）" : "此窗口的用途") { Enabled = false });
             menu.Items.Add(new ToolStripSeparator());
-            foreach (int category in new int[] { 0, 5, 1, 2, 3, 4 })
+            foreach (int category in AppCategoryOrder)
             {
                 int choice = category;
                 ToolStripMenuItem item = new ToolStripMenuItem(AppActivity.Categories[choice]) { Checked = selected == choice };
@@ -233,6 +234,33 @@ namespace KeyMouseStats
             return StatsTimeRangeResolver.Days(AppStatsRange());
         }
 
+        /// <summary>按最大余数分配到 0.1%,避免独立四舍五入后卡片合计不足或超过 100%。</summary>
+        private static int[] AppCategoryPercentTenths(long[] categoryKeys, long totalKeys)
+        {
+            int[] shares = new int[categoryKeys.Length];
+            if (totalKeys <= 0) return shares;
+            decimal[] remainders = new decimal[categoryKeys.Length];
+            int remaining = 1000;
+            for (int i = 0; i < categoryKeys.Length; i++)
+            {
+                decimal exact = categoryKeys[i] * 1000m / totalKeys;
+                shares[i] = (int)decimal.Floor(exact);
+                remainders[i] = exact - shares[i];
+                remaining -= shares[i];
+            }
+            while (remaining > 0)
+            {
+                int best = -1;
+                for (int i = 0; i < categoryKeys.Length; i++)
+                    if (categoryKeys[i] > 0 && (best < 0 || remainders[i] > remainders[best])) best = i;
+                if (best < 0) break;
+                shares[best]++;
+                remainders[best] = -1;
+                remaining--;
+            }
+            return shares;
+        }
+
         private void PaintApps(Graphics g)
         {
             _appEditRects.Clear(); _appEditRows.Clear();
@@ -251,21 +279,23 @@ namespace KeyMouseStats
             List<AppActivity.Row> rows = AppActivity.Aggregate(AppRangeDays(), _appsByWindow, out categoryKeys);
             int pending = 0;
             foreach (AppActivity.Row row in rows) if (!row.Legacy && row.Category == 4) pending++;
-            if (_onlyUnclassified) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != 4; });
-            else if (_appCategory >= 0) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != _appCategory; });
             long totalKeys = 0;
             foreach (long value in categoryKeys) totalKeys += value;
+            int[] percentTenths = AppCategoryPercentTenths(categoryKeys, totalKeys);
             Color[] colors = { Cblue, Cpurple, Corange, Cgreen, Csub, Ccyan, ArtTheme.Mix(Ccyan, Cgreen, 0.45f), ArtTheme.Mix(Cpurple, Ccyan, 0.45f), ArtTheme.Mix(Cblue, Cpurple, 0.5f), ArtTheme.Mix(Corange, Cred, 0.4f) };   // 10 类:与 AppActivity.Categories 一一对应
-            int[] order = { 0, 5, 1, 2, 3, 4 };
             List<int> visible = new List<int>();
-            foreach (int i in order) if (categoryKeys[i] > 0) visible.Add(i);
-            if (visible.Count == 0) foreach (int i in order) visible.Add(i);
+            foreach (int i in AppCategoryOrder) if (categoryKeys[i] > 0) visible.Add(i);
+            if (visible.Count == 0) foreach (int i in AppCategoryOrder) visible.Add(i);
             if (_appCategory >= 0 && !visible.Contains(_appCategory)) _appCategory = -1;
-            float width = (Cw - (visible.Count - 1) * 12) / visible.Count;
+            if (_onlyUnclassified) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != 4; });
+            else if (_appCategory >= 0) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != _appCategory; });
+            bool compact = (Cw - (visible.Count - 1) * 12) / visible.Count < 130f;
+            float gap = compact ? 6f : 12f;
+            float width = (Cw - (visible.Count - 1) * gap) / visible.Count;
             for (int position = 0; position < visible.Count; position++)
             {
                 int i = visible[position];
-                float x = Cx + position * (width + 12);
+                float x = Cx + position * (width + gap);
                 PaintCardBase(g, x, 143, width, 78);
                 if (_appCategory == i)
                 {
@@ -275,19 +305,26 @@ namespace KeyMouseStats
                 }
                 _appCategoryRects.Add(new RectangleF(x, 143, width, 78));
                 _appCategoryValues.Add(i);
-                AppText(g, AppActivity.Categories[i], _fBody, _appCategory == i ? Ctext : Csub, new RectangleF(x + 12, 150, width - 65, 20), false);
-                AppText(g, Analysis.FmtCount(categoryKeys[i]), _fNum2, colors[i], new RectangleF(x + 12, 173, width - 24, 27), false);
-                string percent = totalKeys > 0 ? (100.0 * categoryKeys[i] / totalKeys).ToString("0.#") + "%" : "--";
-                AppText(g, percent, _fAxis, Csub, new RectangleF(x + width - 59, 151, 47, 18), true);
+                float pad = compact ? 8f : 12f;
+                string name = AppActivity.Categories[i];
+                bool pendingLink = i == 4 && pending > 0;
+                if (compact && pendingLink) name += " ↗";
+                RectangleF nameRect = new RectangleF(x + pad, 150, compact ? width - pad * 2 : width - 65, 20);
+                AppText(g, name, compact ? _fSmall : _fBody, compact && pendingLink ? Cblue : _appCategory == i ? Ctext : Csub, nameRect, false);
+                string count = Analysis.FmtCount(categoryKeys[i]);
+                Font countFont = compact && g.MeasureString(count, _fNum2).Width > width - pad * 2 ? _fBody : _fNum2;
+                AppText(g, count, countFont, colors[i], new RectangleF(x + pad, compact ? 168 : 173, width - pad * 2, compact ? 24 : 27), false);
+                string percent = totalKeys > 0 ? (percentTenths[i] / 10m).ToString("0.#", CultureInfo.InvariantCulture) + "%" : "--";
+                AppText(g, percent, _fAxis, Csub, compact ? new RectangleF(x + pad, 190, width - pad * 2, 17) : new RectangleF(x + width - 59, 151, 47, 18), true);
                 using (SolidBrush brush = new SolidBrush(Color.FromArgb(30, colors[i])))
-                    g.FillRectangle(brush, x + 12, 208, width - 24, 3);
+                    g.FillRectangle(brush, x + pad, 208, width - pad * 2, 3);
                 if (categoryKeys[i] > 0 && totalKeys > 0)
                     using (SolidBrush brush = new SolidBrush(colors[i]))
-                        g.FillRectangle(brush, x + 12, 208, (float)((width - 24) * categoryKeys[i] / totalKeys), 3);
-                if (i == 4 && pending > 0)
+                        g.FillRectangle(brush, x + pad, 208, (float)((width - pad * 2) * categoryKeys[i] / totalKeys), 3);
+                if (pendingLink)
                 {
-                    _appPendingLinkRect = new RectangleF(x + width - 82, 178, 70, 16);
-                    AppText(g, "去分类 ↗", _fAxis, Cblue, _appPendingLinkRect, true);
+                    _appPendingLinkRect = compact ? nameRect : new RectangleF(x + width - 82, 178, 70, 16);
+                    if (!compact) AppText(g, "去分类 ↗", _fAxis, Cblue, _appPendingLinkRect, true);
                 }
             }
 
@@ -371,10 +408,15 @@ namespace KeyMouseStats
             double peak = 0;
             if (observedDays > 0) for (int h = 0; h < 24; h++) { hours[h] /= observedDays; peak = Math.Max(peak, hours[h]); }
             float cellW = width / 24f, cellY = 340, cellH = 30;
+            float cardTop, cardH, cardBottom;
+            AppCardFrame(out cardTop, out cardH, out cardBottom);
+            // PaintCardBase 的底板从 Ccard2 渐变到 Ccard,按热条中心高度取色后合成 18/255 的文字色。
+            Color cardSurface = ArtTheme.Mix(Ccard2, Ccard, (cellY + cellH / 2 - cardTop) / cardH);
+            Color low = ArtTheme.Mix(cardSurface, Ctext, 18.0 / 255);
             for (int h = 0; h < 24; h++)
             {
                 RectangleF cell = new RectangleF(left + h * cellW, cellY, Math.Max(1, cellW - 2), cellH);
-                using (SolidBrush fill = new SolidBrush(peak > 0 && hours[h] > 0 ? ArtTheme.Mix(Color.FromArgb(18, Ctext), Cblue, (float)Math.Sqrt(hours[h] / peak)) : Color.FromArgb(14, Ctext)))
+                using (SolidBrush fill = new SolidBrush(peak > 0 && hours[h] > 0 ? ArtTheme.Mix(low, Cblue, (float)Math.Sqrt(hours[h] / peak)) : Color.FromArgb(14, Ctext)))
                     g.FillRectangle(fill, cell);
                 using (Pen edge = new Pen(Color.FromArgb(22, Ctext))) g.DrawRectangle(edge, cell.X, cell.Y, cell.Width, cell.Height);
             }
@@ -482,7 +524,7 @@ namespace KeyMouseStats
             }
             else
             {
-                AppText(g, "对比", _fSmall, Csub, new RectangleF(Cx + 4, 274, 40, 22), false);
+                AppText(g, "对比 · 勾选两项并排查看", _fSmall, Csub, new RectangleF(Cx + 4, 274, 300, 22), false);
                 for (int i = 0; i < headings.Length; i++)
                     AppText(g, headings[i], _fSmall, Csub, new RectangleF(columnX[i], 274, 80, 22), i > 0);
             }

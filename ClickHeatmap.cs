@@ -900,18 +900,10 @@ namespace KeyMouseStats
             // 一级视图:跨屏全览 / 每块屏幕(单屏即放大形态),取代原来「下拉选屏 + 单屏放大」两个重叠控件。
             float viewX = Cx + 336;   // 左侧 6 颗统一时间胶囊到 Cx+324,留 12px
             RectangleF gallery = new RectangleF(viewX, 98, 88, 30);
-            _chips.Add(gallery); _chipIds.Add(515);
-            PaintChip(g, gallery, "跨屏全览", !_clickFocused, null);
-            viewX += 96;
-            for (int i = 0; i < screens.Length && viewX + 92 <= Cx + Cw - 108; i++)
-            {
-                float chipW = 92;
-                RectangleF chip = new RectangleF(viewX, 98, chipW, 30);
-                _chips.Add(chip); _chipIds.Add(530 + i);
-                string label = "屏幕 " + (i + 1) + (screens[i].Primary ? " (主屏)" : "");
-                PaintChip(g, chip, label, _clickFocused && screenIndex == i, null);
-                viewX += chipW + 8;
-            }
+            string[] screenLabels = new string[screens.Length];
+            for (int i = 0; i < screens.Length; i++)
+                screenLabels[i] = "屏幕 " + (i + 1) + (screens[i].Primary ? " (主屏)" : "");
+            PaintClickScreenControls(g, gallery, Cx + Cw - 108f, screenLabels, screenIndex);
             RectangleF smoothToggle = new RectangleF(Cx + Cw - 96, 98, 96, 30);
             _chips.Add(smoothToggle); _chipIds.Add(517);
             PaintChip(g, smoothToggle, _clickSmooth ? "平滑热力" : "像素网格", _clickSmooth, null);
@@ -1063,6 +1055,37 @@ namespace KeyMouseStats
                 new RectangleF(legendX + barW / 2f - 24, legendY + 10, 52, 16), true);
             AppText(g, legendMax > 0 ? Analysis.FmtCount(legendMax) + " 次" : "--", _fSmall, Csub,
                 new RectangleF(legendX + barW - 58, legendY + 10, 58, 16), true);
+        }
+
+        /// <summary>按工具栏剩余宽度排入全部屏幕；屏幕较多时收窄并压缩标签。</summary>
+        internal void PaintClickScreenControls(Graphics g, RectangleF gallery, float rightEdge,
+            string[] screenLabels, int selectedScreen)
+        {
+            _chips.Add(gallery);
+            _chipIds.Add(515);
+            PaintChip(g, gallery, "跨屏全览", !_clickFocused, null);
+
+            int count = screenLabels == null ? 0 : screenLabels.Length;
+            if (count <= 0) return;
+
+            const float gap = 6f;
+            float firstX = gallery.Right + 8f;
+            float available = rightEdge - firstX;
+            float chipW = Math.Min(92f, (available - gap * (count - 1)) / count);
+            if (chipW <= 0f) return;
+
+            Font font = chipW < 56f ? _fAxis : _fChip;
+            for (int i = 0; i < count; i++)
+            {
+                string label = screenLabels[i] ?? "";
+                if (chipW < 82f) label = "屏幕 " + (i + 1);
+                if (chipW < 42f) label = "屏 " + (i + 1);
+                if (chipW < 30f) label = (i + 1).ToString();
+                RectangleF chip = new RectangleF(firstX + i * (chipW + gap), gallery.Y, chipW, gallery.Height);
+                _chips.Add(chip);
+                _chipIds.Add(530 + i);
+                PaintChipFont(g, chip, label, _clickFocused && selectedScreen == i, null, font);
+            }
         }
 
         private MouseActionStats MouseActionData()

@@ -27,7 +27,7 @@ namespace KeyMouseStats
         private readonly List<PrefNavButton> _nav = new List<PrefNavButton>();
         private readonly List<Panel> _pages = new List<Panel>();
         private Panel _content;
-        private Panel _navPanel, _headerPanel;
+        private Panel _navPanel, _headerPanel, _actionsPanel;
 
         // 数据与空间
         private StorageBreakdown _storage;
@@ -35,10 +35,10 @@ namespace KeyMouseStats
         private readonly List<Label> _segmentLabels = new List<Label>();
         private readonly List<Panel> _segmentDots = new List<Panel>();
         private Label _storageTotal, _backupNote, _previewLabel, _policyState;
-        private ComboBox _retention;
+        private CustomThemeDialog.DarkSelect _retention;
         private int[] _retentionValues;
-        private CheckBox _autoPrune;
-        private Button _cleanup;
+        private PrefSwitch _autoPrune;
+        private PrefButton _cleanup;
         private int _pendingKeepDays;
 
         // 摘要标签
@@ -73,9 +73,14 @@ namespace KeyMouseStats
         private void ApplyShellColors()
         {
             ArtTheme theme = ArtTheme.Current;
+            BackColor = theme.Background;
+            ForeColor = theme.Text;
+            if (IsHandleCreated)
+                CustomThemeDialog.ApplyTitleBarTheme(Handle, ArtTheme.RelativeLuminance(theme.Background) < .42);
             if (_headerPanel != null) _headerPanel.BackColor = theme.Background;
             if (_navPanel != null) _navPanel.BackColor = theme.Sidebar;
             if (_content != null) _content.BackColor = theme.Background;
+            if (_actionsPanel != null) _actionsPanel.BackColor = theme.Background;
             for (int i = 0; i < _pages.Count; i++) _pages[i].BackColor = theme.Background;
             if (_storage != null)
             {
@@ -85,8 +90,7 @@ namespace KeyMouseStats
                 if (_storageBar != null) _storageBar.Invalidate();
             }
             if (_cleanup != null)
-                _cleanup.BackColor = _pendingKeepDays <= 0 ? theme.Raised
-                    : ArtTheme.Mix(theme.Raised, theme.Accent, .22);
+                _cleanup.Primary = _pendingKeepDays > 0;
             ApplyMutedColors(this);
         }
 
@@ -148,7 +152,8 @@ namespace KeyMouseStats
                     Glyph = glyphs[i],
                     Location = new Point(10, 16 + i * 52),
                     Size = new Size(194, 44),
-                    Tag = i
+                    Tag = i,
+                    TabIndex = i
                 };
                 button.Click += delegate(object sender, EventArgs e)
                 {
@@ -159,7 +164,10 @@ namespace KeyMouseStats
                 nav.Controls.Add(button);
             }
 
-            _content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = ArtTheme.Current.Background, Padding = new Padding(26, 18, 26, 26) };
+            _content = new Panel { Dock = DockStyle.Fill, AutoScroll = false, BackColor = ArtTheme.Current.Background,
+                Padding = new Padding(26, 18, 26, 26), TabIndex = 1 };
+            nav.TabIndex = 0;
+            header.TabStop = false;
 
             Controls.Add(_content);
             Controls.Add(nav);
@@ -173,6 +181,7 @@ namespace KeyMouseStats
             foreach (Panel page in _pages)
             {
                 page.Visible = false;
+                page.TabIndex = _content.Controls.Count;
                 page.Dock = DockStyle.Fill;
                 _content.Controls.Add(page);
             }
@@ -226,7 +235,7 @@ namespace KeyMouseStats
             {
                 Text(text, _owner._fSection, ArtTheme.Current.Text, 26);
                 Y += 2;
-                Text(description, _owner._fSmall, ArtTheme.Current.Muted, 40);
+                Text(description, _owner._fSmall, ArtTheme.Current.Muted, 30);
                 Y += 14;
             }
 
@@ -245,56 +254,57 @@ namespace KeyMouseStats
             internal void ButtonRow(string title, string description, string buttonText, Action action, bool danger)
             {
                 int top = Y;
-                Text(title, _owner._fBody, ArtTheme.Current.Text, 22);
-                if (!string.IsNullOrEmpty(description)) Text(description, _owner._fSmall, ArtTheme.Current.Muted, 20);
-                Button button = new Button
+                Text(title, _owner._fBody, ArtTheme.Current.Text, 22).Width = 416;
+                if (!string.IsNullOrEmpty(description))
+                    Text(description, _owner._fSmall, ArtTheme.Current.Muted, 32).Width = 416;
+                PrefButton button = new PrefButton
                 {
                     Text = buttonText,
                     Font = _owner._fSmall,
                     Location = new Point(430, top + 2),
                     Size = new Size(180, 30),
-                    FlatStyle = FlatStyle.Flat,
-                    BackColor = ArtTheme.Current.Raised,
-                    ForeColor = danger ? ArtTheme.Current.Red : ArtTheme.Current.Text,
-                    Cursor = Cursors.Hand
+                    Danger = danger,
+                    TabIndex = _page.Controls.Count
                 };
-                button.FlatAppearance.BorderColor = ArtTheme.Current.Line;
                 button.Click += delegate { if (action != null) action(); };
                 _page.Controls.Add(button);
                 Y += 12;
             }
 
-            internal CheckBox Check(string text, bool value, Action<bool> changed)
+            internal PrefSwitch Check(string text, bool value, Action<bool> changed)
             {
-                CheckBox check = new CheckBox
+                PrefSwitch check = new PrefSwitch
                 {
                     Text = text,
                     Font = _owner._fBody,
                     Checked = value,
-                    AutoSize = true,
+                    AutoSize = false,
                     Location = new Point(0, Y + 2),
+                    Size = new Size(610, 30),
+                    TabIndex = _page.Controls.Count,
                     ForeColor = ArtTheme.Current.Text,
                     BackColor = Color.Transparent,
                     Cursor = Cursors.Hand
                 };
                 check.CheckedChanged += delegate { if (changed != null) changed(check.Checked); };
                 _page.Controls.Add(check);
-                Y += 30;
+                Y += 36;
                 return check;
             }
 
-            internal ComboBox Combo(string label, string[] items, int selected, Action<int> changed)
+            internal CustomThemeDialog.DarkSelect Combo(string label, string[] items, int selected, Action<int> changed)
             {
                 Text(label, _owner._fBody, ArtTheme.Current.Text, 22);
-                ComboBox combo = new ComboBox
+                CustomThemeDialog.DarkSelect combo = new CustomThemeDialog.DarkSelect
                 {
                     Font = _owner._fBody,
-                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    FollowAppTheme = true,
+                    AccessibleName = label,
                     Location = new Point(0, Y),
-                    Size = new Size(300, 28),
+                    Size = new Size(300, 30),
                     BackColor = ArtTheme.Current.Raised,
                     ForeColor = ArtTheme.Current.Text,
-                    FlatStyle = FlatStyle.Flat
+                    TabIndex = _page.Controls.Count
                 };
                 combo.Items.AddRange(items);
                 combo.SelectedIndex = Math.Max(0, Math.Min(selected, items.Length - 1));
@@ -304,20 +314,17 @@ namespace KeyMouseStats
                 return combo;
             }
 
-            internal Button Action(string text, int x, int y, int width, Action action, bool primary)
+            internal PrefButton Action(string text, int x, int y, int width, Action action, bool primary)
             {
-                Button button = new Button
+                PrefButton button = new PrefButton
                 {
                     Text = text,
                     Font = _owner._fSmall,
                     Location = new Point(x, y),
                     Size = new Size(width, 32),
-                    FlatStyle = FlatStyle.Flat,
-                    BackColor = primary ? ArtTheme.Mix(ArtTheme.Current.Raised, ArtTheme.Current.Accent, .22) : ArtTheme.Current.Raised,
-                    ForeColor = ArtTheme.Current.Text,
-                    Cursor = Cursors.Hand
+                    Primary = primary,
+                    TabIndex = _page.Controls.Count
                 };
-                button.FlatAppearance.BorderColor = primary ? ArtTheme.Current.Accent : ArtTheme.Current.Line;
                 button.Click += delegate { if (action != null) action(); };
                 _page.Controls.Add(button);
                 return button;
@@ -327,6 +334,7 @@ namespace KeyMouseStats
             {
                 control.Location = new Point(x, y);
                 control.Size = new Size(width, height);
+                control.TabIndex = _page.Controls.Count;
                 _page.Controls.Add(control);
             }
 
@@ -335,7 +343,8 @@ namespace KeyMouseStats
 
         private Panel NewPage()
         {
-            return new Panel { AutoScroll = true, BackColor = ArtTheme.Current.Background };
+            return new Panel { AutoScroll = true, AutoScrollMargin = new Size(0, 28),
+                BackColor = ArtTheme.Current.Background };
         }
 
         // ---------------------------------------------------------------- 采集与校准
@@ -509,7 +518,7 @@ namespace KeyMouseStats
                 BackColor = ArtTheme.Current.Background
             };
             b.Raw(_storageBar, 0, b.Y, 610, 30);
-            b.Gap(36);
+            b.Gap(32);
 
             for (int i = 0; i < 5; i++)
             {
@@ -527,7 +536,7 @@ namespace KeyMouseStats
                 b.Raw(label, 18, b.Y, 590, 20);
                 _segmentDots.Add(dot);
                 _segmentLabels.Add(label);
-                b.Gap(24);
+                b.Gap(22);
             }
             _backupNote = b.Muted("", 20);
             _backupNote.AutoEllipsis = true;
@@ -554,39 +563,31 @@ namespace KeyMouseStats
             });
 
             _policyState = b.Muted("", 20);
-            _previewLabel = b.Muted("", 36);
+            _previewLabel = b.Muted("", 32);
             b.Gap(4);
-            Panel actions = new Panel { Height = 38, BackColor = Color.Transparent };
+            Panel actions = new Panel { Height = 38, BackColor = ArtTheme.Current.Background };
+            _actionsPanel = actions;
             b.Raw(actions, 0, b.Y, 610, 38);
             _cleanup = b.Action("立即应用并清理（自动备份）", 0, 0, 216, RunCleanup, true);
+            _cleanup.TabIndex = 0;
             actions.Controls.Add(_cleanup);
-            Button manager = b.Action("打开数据管理…", 226, 0, 150, delegate
+            PrefButton manager = b.Action("打开数据管理…", 226, 0, 150, delegate
             {
                 using (DataSettingsDialog dialog = new DataSettingsDialog()) dialog.ShowDialog(this);
                 RefreshStorage();
             }, false);
+            manager.TabIndex = 1;
             actions.Controls.Add(manager);
-            Button refresh = b.Action("重新扫描", 386, 0, 100, RefreshStorage, false);
+            PrefButton refresh = b.Action("重新扫描", 386, 0, 100, RefreshStorage, false);
+            refresh.TabIndex = 2;
             actions.Controls.Add(refresh);
-            b.Gap(44);
+            b.Gap(36);
 
-            _autoPrune = new CheckBox
+            _autoPrune = b.Check("启动时自动维护（先折叠归档，再清理超期月文件）", Store.AutoPrune, delegate(bool value)
             {
-                Text = "启动时自动维护（先折叠归档，再清理超期月文件）",
-                Font = _fBody,
-                AutoSize = true,
-                ForeColor = ArtTheme.Current.Text,
-                BackColor = Color.Transparent,
-                Checked = Store.AutoPrune,
-                Cursor = Cursors.Hand
-            };
-            _autoPrune.CheckedChanged += delegate
-            {
-                Store.AutoPrune = _autoPrune.Checked;
+                Store.AutoPrune = value;
                 Store.Save();
-            };
-            b.Raw(_autoPrune, 0, b.Y, 610, 26);
-            b.Gap(30);
+            });
 
             Label guarantee = new Label
             {
@@ -630,7 +631,7 @@ namespace KeyMouseStats
                     + StorageBreakdown.PercentText(segment.Bytes, Math.Max(1, _storage.TotalBytes)) + days;
             }
             string backup = "另有安全备份 " + StorageUsage.FormatSizePrecise(_storage.BackupBytes)
-                + "、日报归档 " + StorageUsage.FormatSizePrecise(_storage.ReportBytes) + "，未计入五段。";
+                + "、日报归档 " + StorageUsage.FormatSizePrecise(_storage.ReportBytes) + "，不计入上方合计与占比图。";
             if (_storage.CharacterExists)
                 backup += " Rime 日志 " + StorageUsage.FormatSizePrecise(_storage.CharacterBytes) + "（外部只读）。";
             _backupNote.Text = backup;
@@ -644,8 +645,8 @@ namespace KeyMouseStats
             bool permanent = _pendingKeepDays <= 0;
             _cleanup.Enabled = true;
             _cleanup.Text = permanent ? "应用永久保留（不删除明细）" : "立即应用并清理（自动备份）";
-            _cleanup.BackColor = permanent ? ArtTheme.Current.Raised
-                : ArtTheme.Mix(ArtTheme.Current.Raised, ArtTheme.Current.Accent, .22);
+            _cleanup.Primary = !permanent;
+            _cleanup.Invalidate();
             if (_autoPrune != null)
             {
                 _autoPrune.Enabled = !permanent && Store.KeepDays == _pendingKeepDays;
@@ -768,8 +769,191 @@ namespace KeyMouseStats
 
         // ---------------------------------------------------------------- 自绘控件
 
+        /// <summary>沿用主界面 PaintChip 的底板、语义色和美术主题按钮图元。</summary>
+        private static class PrefPaint
+        {
+            internal static void Chip(Graphics g, RectangleF rect, bool selected, bool hover, bool pressed, bool enabled, bool danger)
+            {
+                ArtTheme theme = ArtTheme.Current;
+                if (enabled && !danger && GujianArt.Active) GujianArt.Button(g, rect, selected, hover || pressed);
+                else if (enabled && !danger && OriArt.Active) OriArt.Button(g, rect, selected, hover || pressed);
+                else if (enabled && !danger && EuroTruckArt.Active) EuroTruckArt.Button(g, rect, selected, hover || pressed);
+                else if (enabled && !danger && WuxiaArt.Active) WuxiaArt.Button(g, rect, selected, hover || pressed);
+                else
+                {
+                    Color accent = danger ? theme.Red : theme.Accent;
+                    Color fill = !enabled ? theme.Card : selected ? accent : hover ? theme.Raised : theme.Card;
+                    if (enabled && pressed) fill = ArtTheme.Mix(fill, selected ? theme.Text : accent, .24);
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 8))
+                    {
+                        using (SolidBrush brush = new SolidBrush(fill)) g.FillPath(brush, path);
+                        using (Pen edge = new Pen(enabled && (selected || danger || pressed) ? accent : theme.Line))
+                            g.DrawPath(edge, path);
+                    }
+                }
+                if (enabled && pressed && !danger && ThemeArt.Active)
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 8))
+                    using (SolidBrush shade = new SolidBrush(Color.FromArgb(25, theme.Text))) g.FillPath(shade, path);
+            }
+
+            internal static void FocusRing(Graphics g, RectangleF rect)
+            {
+                using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 6))
+                using (Pen focus = new Pen(ArtTheme.Current.Accent, 1.5f) { DashStyle = DashStyle.Dot })
+                    g.DrawPath(focus, path);
+            }
+        }
+
+        /// <summary>只替换 Button 的绘制;Click、Tab、Space、辅助功能仍使用 WinForms 的实现。</summary>
+        private class PrefButton : Button
+        {
+            internal bool Primary;
+            internal bool Danger;
+            protected bool Hovered;
+            protected bool Pressed;
+
+            internal PrefButton()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                    | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                FlatStyle = FlatStyle.Flat;
+                UseVisualStyleBackColor = false;
+                Cursor = Cursors.Hand;
+                TabStop = true;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                ArtTheme theme = ArtTheme.Current;
+                Graphics g = e.Graphics;
+                g.Clear(theme.Background);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PrefPaint.Chip(g, new RectangleF(.5f, .5f, Width - 1f, Height - 1f),
+                    Primary, Hovered, Pressed, Enabled, Danger);
+                Color ink = !Enabled ? theme.Muted : Danger ? theme.Red
+                    : Primary ? Dashboard.ChipSelectedInk() : theme.Text;
+                using (SolidBrush brush = new SolidBrush(ink))
+                using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center,
+                    LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter,
+                    FormatFlags = StringFormatFlags.NoWrap })
+                    g.DrawString(Text, Font, brush, new RectangleF(6, 0, Width - 12, Height), format);
+                if (Focused && Enabled) PrefPaint.FocusRing(g, new RectangleF(3, 3, Width - 7, Height - 7));
+            }
+
+            protected override bool ProcessDialogKey(Keys keyData)
+            {
+                if (Enabled && keyData == Keys.Enter) { PerformClick(); return true; }
+                return base.ProcessDialogKey(keyData);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Hovered = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hovered = false; Pressed = false; Invalidate(); }
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button == MouseButtons.Left) Pressed = true;
+                Invalidate();
+            }
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); Pressed = false; Invalidate(); }
+            protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); Pressed = false; Invalidate(); }
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                if (e.KeyCode == Keys.Space) { Pressed = true; Invalidate(); }
+            }
+            protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); Pressed = false; Invalidate(); }
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Pressed = false; Invalidate(); }
+            protected override void OnEnabledChanged(EventArgs e)
+            {
+                base.OnEnabledChanged(e);
+                Pressed = false;
+                Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        /// <summary>保留 CheckBox 的 CheckedChanged 时序与键盘/辅助功能语义,绘制为圆角开关。</summary>
+        private sealed class PrefSwitch : CheckBox
+        {
+            private bool _hover, _pressed;
+
+            internal PrefSwitch()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                    | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                AutoSize = false;
+                FlatStyle = FlatStyle.Flat;
+                UseVisualStyleBackColor = false;
+                Cursor = Cursors.Hand;
+                TabStop = true;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                ArtTheme theme = ArtTheme.Current;
+                g.Clear(theme.Background);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float scale = Height / 30f;
+                if (_hover && Enabled)
+                    using (GraphicsPath row = UiPrimitives.RoundedRect(0, 0, Width - 1, Height - 1, 8))
+                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(_pressed ? 34 : 18, theme.Accent))) g.FillPath(fill, row);
+                float x = 2 * scale, y = 4 * scale, width = 40 * scale, height = 22 * scale;
+                Color track = Enabled && Checked ? theme.Accent : theme.Raised;
+                if (_pressed && Enabled) track = ArtTheme.Mix(track, theme.Text, .16);
+                using (GraphicsPath path = UiPrimitives.RoundedRect(x, y, width, height, height / 2))
+                {
+                    using (SolidBrush fill = new SolidBrush(track)) g.FillPath(fill, path);
+                    using (Pen edge = new Pen(Checked && Enabled ? theme.Accent : theme.Line)) g.DrawPath(edge, path);
+                }
+                float thumb = 16 * scale;
+                float thumbX = x + (Checked ? width - thumb - 3 * scale : 3 * scale);
+                Color thumbColor = !Enabled ? theme.Muted : Checked ? Dashboard.BestInkOn(track) : theme.Text;
+                using (SolidBrush fill = new SolidBrush(thumbColor)) g.FillEllipse(fill, thumbX, y + 3 * scale, thumb, thumb);
+                using (SolidBrush ink = new SolidBrush(Enabled ? theme.Text : theme.Muted))
+                using (StringFormat format = new StringFormat { LineAlignment = StringAlignment.Center,
+                    Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                    g.DrawString(Text, Font, ink, new RectangleF(52 * scale, 0, Math.Max(1, Width - 56 * scale), Height), format);
+                if (Focused && Enabled) PrefPaint.FocusRing(g, new RectangleF(.5f, .5f, Width - 1f, Height - 1f));
+            }
+
+            protected override bool ProcessDialogKey(Keys keyData)
+            {
+                if (Enabled && keyData == Keys.Enter) { OnClick(EventArgs.Empty); return true; }
+                return base.ProcessDialogKey(keyData);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; _pressed = false; Invalidate(); }
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button == MouseButtons.Left) _pressed = true;
+                Invalidate();
+            }
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _pressed = false; Invalidate(); }
+            protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); _pressed = false; Invalidate(); }
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                if (e.KeyCode == Keys.Space) { _pressed = true; Invalidate(); }
+            }
+            protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); _pressed = false; Invalidate(); }
+            protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); _pressed = false; Invalidate(); }
+            protected override void OnEnabledChanged(EventArgs e)
+            {
+                base.OnEnabledChanged(e);
+                _pressed = false;
+                Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
         /// <summary>左侧分组导航：选中项有主题色左条与浅色底板。</summary>
-        private sealed class PrefNavButton : Control
+        private sealed class PrefNavButton : PrefButton
         {
             internal bool Selected;
             internal string Glyph = "";
@@ -787,12 +971,13 @@ namespace KeyMouseStats
             {
                 ArtTheme theme = ArtTheme.Current;
                 Graphics g = e.Graphics;
+                g.Clear(theme.Sidebar);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (GraphicsPath path = Round(bounds, 9))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 9))
                 {
                     Color fill = Selected ? ArtTheme.Mix(theme.Sidebar, theme.Accent, .20)
-                        : ClientRectangle.Contains(PointToClient(Cursor.Position)) ? ArtTheme.Mix(theme.Sidebar, theme.Text, .06)
+                        : Hovered || Pressed ? ArtTheme.Mix(theme.Sidebar, theme.Text, Pressed ? .12 : .06)
                         : theme.Sidebar;
                     using (SolidBrush brush = new SolidBrush(fill)) g.FillPath(brush, path);
                 }
@@ -805,22 +990,7 @@ namespace KeyMouseStats
                     g.DrawString(Glyph, Font, brush, new PointF(14, 12));
                 using (SolidBrush brush = new SolidBrush(Selected ? theme.Text : theme.Muted))
                     g.DrawString(Text, Font, brush, new PointF(38, 12));
-            }
-
-            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Invalidate(); }
-            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Invalidate(); }
-
-            private static GraphicsPath Round(Rectangle rect, int radius)
-            {
-                GraphicsPath path = new GraphicsPath();
-                int d = Math.Max(0, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-                if (d <= 0) { path.AddRectangle(rect); return path; }
-                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                return path;
+                if (Focused) PrefPaint.FocusRing(g, new RectangleF(4, 4, Width - 9, Height - 9));
             }
         }
 
@@ -841,7 +1011,7 @@ namespace KeyMouseStats
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (GraphicsPath path = Round(bounds, 8))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 8))
                 using (SolidBrush track = new SolidBrush(theme.Raised)) g.FillPath(track, path);
 
                 if (Breakdown == null || Breakdown.TotalBytes <= 0) return;
@@ -861,18 +1031,6 @@ namespace KeyMouseStats
                 g.ResetClip();
             }
 
-            private static GraphicsPath Round(Rectangle rect, int radius)
-            {
-                GraphicsPath path = new GraphicsPath();
-                int d = Math.Max(0, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-                if (d <= 0) { path.AddRectangle(rect); return path; }
-                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                return path;
-            }
         }
     }
 }

@@ -612,14 +612,12 @@ internal static class SegmentTrayTests
             SetField(form, "_tab", Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 2));
             SetField(form, "_hourView", 2);
             SetField(form, "_insightDay", DateTime.Today);
-            SetField(form, "_sessionPage", 2);
             Check(!(bool)canStep.Invoke(form, new object[] { 1 }), "今天不能再往后翻");
             Check((bool)canStep.Invoke(form, new object[] { -1 }), "今天可以往前翻");
             apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase + 2 });
             Check((DateTime)GetField(form, "_insightDay") == DateTime.Today, "「后一天」在今天不越界");
             apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase });
             Check((DateTime)GetField(form, "_insightDay") == DateTime.Today.AddDays(-1), "「前一天」后退一天");
-            Check((int)GetField(form, "_sessionPage") == 0, "换日后明细回到第一页");
             SetField(form, "_insightDay", DateTime.Today.AddDays(-Dashboard.InsightHistoryDays));
             Check(!(bool)canStep.Invoke(form, new object[] { -1 }), "最早一天不能再往前翻");
             apply.Invoke(form, new object[] { Dashboard.RhythmDayChipBase });

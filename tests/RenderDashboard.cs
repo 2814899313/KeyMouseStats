@@ -12,6 +12,8 @@ using KeyMouseStats;
 internal static class RenderDashboard
 {
     private static readonly BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static readonly Array NavigationOrder = (Array)typeof(Dashboard)
+        .GetField("NavOrder", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
     private static void Set(Dashboard form, string name, object value)
     {
         typeof(Dashboard).GetField(name, Private).SetValue(form, value);
@@ -19,36 +21,61 @@ internal static class RenderDashboard
     // Async theme image loading is decoupled via ThemeImages.Get+
     // background decode; render checks must wait deterministically instead
     // of racing the worker thread (resource is embedded, so it must resolve).
-    private static void WaitFor(Form form, string resource)
+    private static void WaitFor(string resource)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(20);
         while (ThemeImages.Get(resource) == null)
         {
-            if (DateTime.UtcNow > deadline) throw new Exception("Image never loaded: " + resource);
+            if (DateTime.UtcNow > deadline)
+                throw new Exception("Theme " + Store.ThemeId + " image never loaded: " + resource);
             Application.DoEvents();
             System.Threading.Thread.Sleep(10);
         }
     }
-    private static void WaitTheme(Form form, string[] resources)
+    private static void WaitTheme(Dashboard form)
     {
-        foreach (string r in resources) WaitFor(form, r);
+        // Even a theme without artwork must release the previous theme's pending requests.
+        ThemeImages.EnsureTheme();
+        foreach (string resource in ThemeAssets.ForTheme(Store.ThemeId)) WaitFor(resource);
+        if (ThemeImages.Loading) throw new Exception("Theme " + Store.ThemeId + " is still loading");
+        Set(form, "_loaderVisible", false);
     }
     [STAThread]
     private static void Main()
     {
-        try { Run(); }
+        string root = Path.Combine(Path.GetTempPath(), "kms-dashboard-render-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Store.DataDirectory = root;
+            Store.DailyReportDay = DateTime.Today;
+            RimeTextStats.PathOverride = Path.Combine(root, "commit_log.csv");
+            StringBuilder csv = new StringBuilder();
+            for (int day = 29; day >= 0; day--)
+                for (int entry = 0; entry < 12; entry++)
+                    csv.Append(DateTime.Today.AddDays(-day).AddHours(9).AddMinutes(entry * 10)
+                        .ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture))
+                        .AppendLine(",4,键鼠统计,code.exe,rime_ice,12,0");
+            File.WriteAllText(RimeTextStats.PathOverride, csv.ToString(), new UTF8Encoding(false));
+            Run();
+        }
         catch (Exception error)
         {
             // The CLR's own unhandled-exception printer fails on this console, so write the
             // detail to a file instead of losing it.
             try
             {
-                File.WriteAllText("render-failure.txt",
+                File.WriteAllText(Path.Combine("tests", "render-failure.log"),
                     error.GetType().FullName + ": " + error.Message + Environment.NewLine + error.StackTrace,
                     new UTF8Encoding(false));
             }
             catch { }
             throw;
+        }
+        finally
+        {
+            RimeTextStats.PathOverride = null;
+            try { Directory.Delete(root, true); } catch (IOException) { }
         }
     }
 
@@ -136,18 +163,27 @@ internal static class RenderDashboard
         }
         Store.RollDay(DateTime.Today);
         Directory.CreateDirectory("previews");
+        // These files belonged to this fixture's old enum loop. Do not leave duplicate
+        // Insights-alias screenshots looking like current navigation coverage.
+        File.Delete(Path.Combine("previews", "report-entry-5.png"));
+        for (int theme = 0; theme < ArtTheme.All.Length; theme++)
+        {
+            File.Delete(Path.Combine("previews", "theme-" + theme + "-page-5.png"));
+            File.Delete(Path.Combine("previews", "theme-" + theme + "-page-5-150.png"));
+        }
         using (Dashboard form = new Dashboard())
         {
             typeof(Dashboard).GetMethod("OnLoad", Private).Invoke(form, new object[] { EventArgs.Empty });
             Set(form, "_s", 1f);
             form.ClientSize = new Size(1072, 724);
-            string[] names = { "overview", "trend", "hours", "keys", "apps" };
-            for (int i = 0; i < 5; i++)
+            string[] names = { "overview", "trend", "hours", "keys", "apps", null, "text", "day", "heat" };
+            foreach (object page in NavigationOrder)
             {
                 FieldInfo tab = typeof(Dashboard).GetField("_tab", Private);
-                tab.SetValue(form, Enum.ToObject(tab.FieldType, i));
-                Render(form, names[i], 1f);
-                Render(form, names[i] + "-150", 1.5f);
+                tab.SetValue(form, page);
+                string name = names[Convert.ToInt32(page)];
+                Render(form, name, 1f);
+                Render(form, name + "-150", 1.5f);
             }
             // Exercise translated chip hit targets after multiple paints.
             FieldInfo tabField = typeof(Dashboard).GetField("_tab", Private);
@@ -375,14 +411,13 @@ internal static class RenderDashboard
             Set(form, "_keyMetric", 0); Set(form, "_keyRange", 0);
             if ((int)reportTab.Invoke(form, null) != 4) throw new Exception("Keys page must open the hold report page");
 
-            // 1.7.4: every panel page offers the report entry (chip 45). Clicking it opens a modal
-            // report, so only its registration is asserted here.
-            for (int page = 0; page < 6; page++)
+            // Render every sidebar page; the old report-entry chip is no longer in the footer.
+            foreach (object page in NavigationOrder)
             {
-                tabField.SetValue(form, Enum.ToObject(tabField.FieldType, page));
+                tabField.SetValue(form, page);
                 Set(form, "_keyMetric", 0);
                 Set(form, "_appKeyGroups", false);
-                Render(form, "report-entry-" + page, 1f);
+                Render(form, "report-entry-" + Convert.ToInt32(page), 1f);
                 // 2.3.x 起页脚不再提供「在报告中查看」入口(id 45 只在点击分发里),这里只负责渲染页面。
             }
             tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 2));
@@ -432,29 +467,26 @@ internal static class RenderDashboard
             for (int theme = 0; theme < ArtTheme.All.Length; theme++)
             {
                 Store.ThemeId = theme;
-                if (theme == 5) WaitTheme(form, new[] { "NikkiDream", "NikkiPoseTrend", "NikkiPoseHours", "NikkiPoseKeys", "NikkiPoseApps", "NikkiPoseInsights", "NikkiEmotes" });
-                else if (theme == 6) WaitTheme(form, new[] { "HaloIcons", "HaloOverview", "HaloTrend", "HaloHours", "HaloKeys", "HaloApps", "HaloInsights" });
-                else if (theme == 7) WaitTheme(form, new[] { "ResidentIcons", "ResidentOverview", "ResidentTrend", "ResidentHours", "ResidentKeys", "ResidentApps", "ResidentInsights" });
-                else if (theme == 8) WaitTheme(form, new[] { "MinecraftIcons", "MinecraftOverview", "MinecraftTrend", "MinecraftHours", "MinecraftKeys", "MinecraftApps", "MinecraftInsights" });
-                else if (theme == 11) WaitTheme(form, new[] { "EuroTruckIcons", "EuroTruckWidget", "EuroTruckOverview", "EuroTruckTrend", "EuroTruckHours", "EuroTruckKeys", "EuroTruckApps", "EuroTruckInsights" });
-                for (int page = 0; page < 6; page++)
+                WaitTheme(form);
+                Set(form, "_hourView", Dashboard.RhythmViewHours);
+                foreach (object page in NavigationOrder)
                 {
-                    tabField.SetValue(form, Enum.ToObject(tabField.FieldType, page));
-                    Render(form, "theme-" + theme + "-page-" + page, 1f);
+                    tabField.SetValue(form, page);
+                    string name = "theme-" + theme + "-page-" + Convert.ToInt32(page);
+                    Render(form, name, 1f);
+                    Render(form, name + "-150", 1.5f);
                 }
+                tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 2));
                 Set(form, "_hourView", Dashboard.RhythmViewTimeline);
                 Render(form, "theme-" + theme + "-timeline-150", 1.5f);
                 Set(form, "_hourView", Dashboard.RhythmViewHours);
             }
-            // Post-loop checks: the LRU cache may have evicted each art theme's
-            // images while later themes rendered, so wait again before asserting.
-            // Activate the theme first: ThemeImages only decodes the active theme's catalog,
-            // so waiting while another theme is active can never resolve.
+            // Switching themes releases their artwork; reactivate and wait before asserting.
             Store.ThemeId = 5;
-            WaitTheme(form, new[] { "NikkiDream", "NikkiPoseTrend", "NikkiPoseHours", "NikkiPoseKeys", "NikkiPoseApps", "NikkiPoseInsights", "NikkiEmotes" });
+            WaitTheme(form);
             if(!NikkiArt.HasArtwork)throw new Exception("Embedded Nikki artwork missing");
             if(!NikkiArt.HasEmotes)throw new Exception("Embedded emote atlas missing");
-            for(int page=0;page<6;page++)if(!NikkiArt.HasPageArtwork(page))throw new Exception("Missing page portrait "+page);
+            foreach(object page in NavigationOrder)if(!NikkiArt.HasPageArtwork(Convert.ToInt32(page)))throw new Exception("Missing page portrait "+page);
             tabField.SetValue(form,Enum.ToObject(tabField.FieldType,3));Set(form,"_keyView",2);Store.KeyboardLayout=1;
             Render(form,"nikki-heatmap",1f);
             object plate=typeof(Dashboard).GetField("_keyboardPlate",Private).GetValue(form);
@@ -478,7 +510,7 @@ internal static class RenderDashboard
             using(StatisticsReport themedReport=new StatisticsReport(DateTime.Today)) RenderDialog(themedReport,"nikki-report");
             tabField.SetValue(form,Enum.ToObject(tabField.FieldType,2));Set(form,"_hourView",Dashboard.RhythmViewCalendar);Render(form,"nikki-calendar",1f);Set(form,"_hourView",Dashboard.RhythmViewHours);
             Store.ThemeId=6;
-            WaitTheme(form, new[] { "HaloIcons", "HaloOverview", "HaloTrend", "HaloHours", "HaloKeys", "HaloApps", "HaloInsights" });
+            WaitTheme(form);
             if(!HaloArt.HasIcons)throw new Exception("Missing Halo icons");
             // 1.8.0:换主题的交叉淡化关键帧(用假时钟钉住时间轴;离屏渲染本来不做动效,
             // 所以这里直接按生产代码在可见时的做法记下旧底色)。
@@ -499,7 +531,7 @@ internal static class RenderDashboard
                 throw new Exception("theme fade should release the scrim once it finishes");
             Motion.ResetForTests();
             Motion.Live = true;
-            for(int page=0;page<6;page++)if(!HaloArt.HasScene(page))throw new Exception("Missing Halo scene "+page);
+            foreach(object page in NavigationOrder)if(!HaloArt.HasScene(Convert.ToInt32(page)))throw new Exception("Missing Halo scene "+page);
             tabField.SetValue(form,Enum.ToObject(tabField.FieldType,3));Set(form,"_keyView",2);
             Render(form,"halo-heatmap",1f);
             object haloPlate=typeof(Dashboard).GetField("_keyboardPlate",Private).GetValue(form);
@@ -510,10 +542,10 @@ internal static class RenderDashboard
             using(ActivitySettings settings=new ActivitySettings())RenderDialog(settings,"halo-settings");
             using(AppCategoryDialog rules=new AppCategoryDialog(ruleRow))RenderDialog(rules,"halo-rules");
             Store.ThemeId=7;
-            WaitTheme(form, new[] { "ResidentIcons", "ResidentOverview", "ResidentTrend", "ResidentHours", "ResidentKeys", "ResidentApps", "ResidentInsights" });
+            WaitTheme(form);
             tabField.SetValue(form,Enum.ToObject(tabField.FieldType,0));Set(form,"_overviewKeyboard",true);Render(form,"overview-keyboard",1f);Render(form,"overview-keyboard-150",1.5f);Set(form,"_mouse",new Point(370,413));Render(form,"overview-keyboard-hover",1f);Set(form,"_mouse",new Point(-100,-100));Set(form,"_overviewKeyboard",false);
             if(!ResidentArt.HasIcons)throw new Exception("Missing Resident icons");
-            for(int page=0;page<6;page++)if(!ResidentArt.HasScene(page))throw new Exception("Missing Resident scene "+page);
+            foreach(object page in NavigationOrder)if(!ResidentArt.HasScene(Convert.ToInt32(page)))throw new Exception("Missing Resident scene "+page);
             tabField.SetValue(form,Enum.ToObject(tabField.FieldType,3));Set(form,"_keyView",2);
             Render(form,"resident-heatmap",1f);Render(form,"resident-heatmap-150",1.5f);
             Set(form,"_keyView",0);
@@ -534,9 +566,9 @@ internal static class RenderDashboard
                 if((((CreateParams)styles.GetValue(hud,null)).ExStyle&0x20)==0)throw new Exception("HUD pass through restored");
             }
             Store.ThemeId=8;
-            WaitTheme(form, new[] { "MinecraftIcons", "MinecraftOverview", "MinecraftTrend", "MinecraftHours", "MinecraftKeys", "MinecraftApps", "MinecraftInsights" });
+            WaitTheme(form);
             if(!MinecraftArt.HasIcons)throw new Exception("Minecraft icons missing");
-            for(int i=0;i<6;i++)if(!MinecraftArt.HasScene(i))throw new Exception("Minecraft scene missing");
+            foreach(object page in NavigationOrder)if(!MinecraftArt.HasScene(Convert.ToInt32(page)))throw new Exception("Minecraft scene missing "+page);
             tabField.SetValue(form,Enum.ToObject(tabField.FieldType,3));Set(form,"_keyView",2);
             Render(form,"minecraft-heatmap",1f);Render(form,"minecraft-heatmap-150",1.5f);Set(form,"_keyView",0);
             using(ActivitySettings settings=new ActivitySettings())RenderDialog(settings,"minecraft-settings");
@@ -561,7 +593,8 @@ internal static class RenderDashboard
             typeof(Dashboard).GetMethod("OnFormClosed", Private).Invoke(form,
                 new object[] { new FormClosedEventArgs(CloseReason.None) });
         }
-        Console.WriteLine("Rendered six pages and all three insight views at 100% and 150%; empty states, navigation, filters, pagination and calendar drilldown passed.");
+        Console.WriteLine("Rendered " + NavigationOrder.Length + " navigation pages across " + ArtTheme.All.Length
+            + " themes at 100% and 150%; theme assets, settled footers, empty states and interaction checks passed.");
     }
     /// <summary>点击当前帧注册的 chip:坐标从 _chips / _chipIds 反查,不硬编码像素。</summary>
     private static void ClickChip(Dashboard form, int id)
@@ -617,12 +650,28 @@ internal static class RenderDashboard
 
     private static void Render(Dashboard form, string name, float scale)
     {
+        WaitTheme(form);
+        int page = Convert.ToInt32(typeof(Dashboard).GetField("_tab", Private).GetValue(form));
+        if (page == 6) form.PrepareTextPage();
+        else if (page == 7) form.PrepareDayPage();
+        // Model the settled UI without sleeping 2.5 seconds after every status-producing action.
+        Set(form, "_statusUntil", DateTime.MinValue);
+        Size client = new Size((int)(1072 * scale), (int)(724 * scale));
+        form.ClientSize = client;
+        client = form.ClientSize;
         Set(form, "_s", scale);
-        using (Bitmap bitmap = new Bitmap((int)(1072 * scale), (int)(724 * scale)))
+        using (Bitmap bitmap = new Bitmap(client.Width, client.Height))
         using (Graphics graphics = Graphics.FromImage(bitmap))
         {
             typeof(Dashboard).GetMethod("OnPaint", Private).Invoke(form,
                 new object[] { new PaintEventArgs(graphics, new Rectangle(Point.Empty, bitmap.Size)) });
+            if ((bool)typeof(Dashboard).GetField("_loaderVisible", Private).GetValue(form))
+                throw new Exception(name + ": loading overlay hid the footer");
+            if (bitmap.GetPixel(bitmap.Width - 1, bitmap.Height - 1).A != 255)
+                throw new Exception(name + ": the scene did not fill the output bitmap");
+            string hint = (string)typeof(Dashboard).GetMethod("FooterHint", Private).Invoke(form, null);
+            string status = (string)typeof(Dashboard).GetMethod("StatusText", Private).Invoke(form, new object[] { hint });
+            if (status != hint) throw new Exception(name + ": transient status hid the footer");
             bitmap.Save(Path.Combine("previews", name + ".png"), ImageFormat.Png);
         }
     }

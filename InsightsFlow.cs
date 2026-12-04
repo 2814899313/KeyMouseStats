@@ -21,6 +21,7 @@ namespace KeyMouseStats
         private DateTime _flowTaggedDay = DateTime.MinValue;
         private DateTime _flowViewDay = DateTime.MinValue;
         private bool _flowViewApplied;
+        private bool _flowViewCustom;
         private static readonly FlowConfig FlowUiConfig = new FlowConfig();
 
         /// <summary>切到洞察页/换日期/定时器时准备;SQLite 读取与标签回写都不在 Paint 内。</summary>
@@ -62,22 +63,13 @@ namespace KeyMouseStats
             int first, last;
             if (data == null || !data.ActiveRange(out first, out last)) return false;
             _timelineDrag.FocusRange(first, last);
+            _flowViewCustom = false;
             return true;
         }
 
-        private static readonly Color FlowDeep = Color.FromArgb(74, 122, 214);      // 深蓝
-        private static readonly Color FlowNormal = Color.FromArgb(64, 196, 190);    // 晴青
-        private static readonly Color FlowFragmented = Color.FromArgb(226, 160, 72); // 琥珀
-        private static readonly Color FlowIdle = Color.FromArgb(18, 128, 138, 152);  // 近留白:挂机不抢视觉
-        private static readonly Color FlowGold = Color.FromArgb(190, 140, 42);       // 黄金时段
-        private static readonly Color FlowGlow = Color.FromArgb(70, 64, 220, 180);   // 翡翠高光
-
         internal static Color FlowColor(FlowState state)
         {
-            if (state == FlowState.Deep) return FlowDeep;
-            if (state == FlowState.Normal) return FlowNormal;
-            if (state == FlowState.Idle) return FlowIdle;
-            return FlowFragmented;
+            return InsightSemanticColors.Current.FlowColor(state);
         }
 
         internal static string FlowLabel(FlowState state)
@@ -88,129 +80,185 @@ namespace KeyMouseStats
             return "碎片切换";
         }
 
-        private static string FlowDuration(long ms)
+        /// <summary>与 FlowDuration 相同的分钟精度，只换成页面现有的中文时长格式。</summary>
+        private static string FlowDurationCn(long ms)
         {
-            if (ms <= 0) return "0m";
+            if (ms <= 0) return "0 分";
             long minutes = ms / 60000;
-            if (minutes < 60) return minutes + "m";
-            return (minutes / 60) + "h" + (minutes % 60 == 0 ? "" : (minutes % 60) + "m");
+            if (minutes < 60) return minutes + " 分";
+            return (minutes / 60) + " 时" + (minutes % 60 == 0 ? "" : " " + (minutes % 60) + " 分");
         }
 
-        /// <summary>卡片几何:锚在内容区底部,随 Cb 上下浮动。空间不足时返回 false(整卡隐藏)。</summary>
-        private bool FlowBoardRect(out float x, out float y, out float w, out float h)
+        /// <summary>卡片几何由 RhythmTimelineLayout 统一提供；内容不足时不再隐藏整卡。</summary>
+        private void PaintFlowBoard(Graphics g, RhythmTimelineLayout layout)
         {
-            x = Cx;
-            w = Cw;
-            // 上沿固定钉在 y=598(既有内容收在 586),高度随 ElasticH 向下长,绝不向上压内容。
-            y = Cy + 500f;
-            h = 96f + ElasticH;
-            float limit = PageBottom - y - 8f;   // 底边严格收口在页脚分割线之上
-            if (limit < 76f) { h = 0f; return false; }   // 1072 基准高度没有余量:整卡隐藏,绝不压页脚
-            if (h > limit) h = limit;
-            if (h < 76f) h = 76f;
-            return true;
-        }
-
-        private void PaintFlowBoard(Graphics g)
-        {
-            float x, y, w, h;
-            if (!FlowBoardRect(out x, out y, out w, out h)) return;
-            PaintCard(g, x, y, w, h, "深度心流与专注洞察");
+            InsightSemanticColors palette = InsightSemanticColors.Current;
+            RectangleF card = layout.Flow;
+            if (card.Width <= 1f || card.Height <= 1f) return;
+            PaintCardBase(g, card.X, card.Y, card.Width, card.Height);
+            bool headerVisible = ClipIntersects(g, new RectangleF(card.X, card.Y, card.Width, 116f));
+            bool trackVisible = ClipIntersects(g, layout.FlowTrack);
+            bool detailVisible = ClipIntersects(g, layout.FlowDetail);
+            if (!headerVisible && !trackVisible && !detailVisible) return;
+            float titleW = Math.Min(190f, Math.Max(90f, card.Width * 0.46f));
 
             // 真正未启用事件库:清爽版提示;标准版初始化失败则给明确诊断引导。
             if (!FlowBoard.Available)
             {
-                DrawFlowCapsule(g, x + 20, y + 42, w - 40, FlowBoard.UnavailableHint);
+                if (headerVisible)
+                    DrawFlowCapsule(g, card.X + 16f, card.Y + 40f, card.Width - 32f, FlowBoard.UnavailableHint);
                 return;
             }
 
             FlowBoardData data = _flowData != null && _flowDataDay == _insightDay.Date ? _flowData : null;
             if (data == null || !data.HasData || data.Report == null)
             {
-                DrawFlowCapsule(g, x + 20, y + 42, w - 40, FlowBoard.NoDataHint);
+                if (headerVisible)
+                {
+                    string hint = _insightDay.Date < DateTime.Today
+                        ? "该历史日期没有可用的心流事件记录（不会补生成过去数据）"
+                        : FlowBoard.NoDataHint;
+                    DrawFlowCapsule(g, card.X + 16f, card.Y + 40f, card.Width - 32f, hint);
+                }
                 return;
             }
             // 首帧兜底:即便准备流程被早退/缓存路径跳过,首次绘制有效数据也立即聚焦。
             if (_flowViewDay != _insightDay.Date || !_flowViewApplied)
                 ApplyFlowFocusOnce(_insightDay.Date, data);
 
-            float pad = 20f;
-            float left = x + pad;
-            float inner = w - pad * 2f;
+            float pad = 16f;
+            float left = card.X + pad;
+            float inner = card.Width - pad * 2f;
+            float scoreTop = card.Y + 28f;
 
-            // 动态网格:大数字的真实宽高决定右侧标签与胶囊的位置,并给下方比例条留 ≥12px 安全间距。
-            string scoreText = ((int)Math.Round(data.Report.FocusScore)).ToString();
-            SizeF big = g.MeasureString(scoreText, _fNum2);
-            SizeF label = g.MeasureString("专注分", _fSmall);
-            float cy0 = y + 26f;
-            using (SolidBrush ink = new SolidBrush(Ctext))
-                g.DrawString(scoreText, _fNum2, ink, left, cy0);
-            using (SolidBrush sub = new SolidBrush(Csub))
+            if (headerVisible)
             {
-                float lx = left + big.Width + 8f;
-                g.DrawString("专注分", _fSmall, sub, lx, cy0 + big.Height - label.Height - 2f);
-                float lx2 = lx + label.Width + 18f;
-                string deepText = "深度连击 " + FlowDuration(data.Report.LongestDeepMs);
-                g.DrawString(deepText, _fSmall, sub, lx2, cy0 + big.Height - label.Height - 2f);
-                float lx3 = lx2 + g.MeasureString(deepText, _fSmall).Width + 14f;
-                g.DrawString("最长专注 " + FlowDuration(data.Report.LongestFocusMs), _fSmall, sub, lx3, cy0 + big.Height - label.Height - 2f);
-            }
-            PaintFlowCosts(g, left, cy0, inner, data);
+                AppText(g, "深度心流与专注洞察", _fInsightHeading, Ctext,
+                    new RectangleF(card.X + 14f, card.Y + 5f, titleW, 22f), false);
+                // 视口状态 + 全天复位 + 选中区间的显式心流聚焦。
+                string viewport = FlowViewportLabel(_timelineDrag.StartSec, _timelineDrag.SpanSec);
+                float resetW = 56f;
+                float focusW = 104f;
+                bool showFocus = CanFocusRhythmSelectionInFlow();
+                RectangleF resetRect = new RectangleF(card.Right - pad - resetW, card.Y + 5f, resetW, 26f);
+                PaintStepChip(g, resetRect, "全天", !IsFlowFullDay(), RhythmFlowResetChipId,
+                    palette.DisabledText);
+                float viewportRight = resetRect.X - 8f;
+                if (showFocus)
+                {
+                    RectangleF focusRect = new RectangleF(resetRect.X - focusW - 8f, card.Y + 5f,
+                        focusW, 26f);
+                    PaintStepChip(g, focusRect, "心流中查看", true, RhythmFlowFocusChipId);
+                    viewportRight = focusRect.X - 8f;
+                }
+                AppText(g, viewport, _fInsightSmall, palette.InsightMuted,
+                    new RectangleF(left + titleW + 8f, card.Y + 5f,
+                        Math.Max(0f, viewportRight - (left + titleW + 8f)), 22f), true);
 
-            float barY = cy0 + big.Height + 12f;
-            float legendEnd;
-            PaintFlowBar(g, left, barY, inner, data, out legendEnd);
-            // 详情条从图例实际右边界 +18px 起画,并夹在卡片内,长文本用省略号截断。
-            float detailX = legendEnd + 18f;
-            float detailW = (left + inner) - detailX;
-            if (detailW < 120f) { detailX = left + inner - 120f; detailW = 120f; }
-            PaintFlowDetail(g, detailX, barY + 11f, detailW, data);
-            PaintFlowTrack(g, left, barY + 30f, inner, data);
+                // 专注分：41 大数字 + /100 小单位 + 说明，保留 70/15/15 的原始计算。
+                float desiredCostX = left + Math.Max(300f, inner * 0.55f);
+                float costX = Math.Min(desiredCostX, card.Right - pad - 120f);
+                float costW = card.Right - pad - costX;
+                float infoW = Math.Max(120f, Math.Min(inner * 0.52f, costX - left - 8f));
+                PaintFlowScore(g, left, scoreTop, data, costX - 8f);
+                AppText(g, "根据非空闲活动中的心流状态、窗口粘性及切换情况计算，不代表全天投入时长。",
+                    _fInsightSmall, palette.InsightMuted,
+                    new RectangleF(left, card.Y + 66f, infoW, 18f), false);
+                if (costW >= 120f)
+                    PaintFlowCosts(g, costX, scoreTop, costW, data, card.Height >= 250f ? 2 : 1);
+
+                float barY = card.Y + 86f;
+                PaintFlowBar(g, left, barY, inner, data);
+            }
+
+            if (trackVisible) PaintFlowTrack(g, layout.FlowTrack, data);
+            if (detailVisible) PaintFlowDetail(g, layout.FlowDetail.X, layout.FlowDetail.Y, layout.FlowDetail.Width, data);
+        }
+
+        private bool IsFlowFullDay()
+        {
+            return _timelineDrag.SpanSec >= TimelineWindow.DaySeconds;
+        }
+
+        private string FlowViewportLabel(int startSec, int spanSec)
+        {
+            if (spanSec >= TimelineWindow.DaySeconds) return "全天 · 00:00—24:00";
+            int end = Math.Min(TimelineWindow.DaySeconds, startSec + spanSec);
+            string kind = _flowViewCustom ? "自定义视图" : "聚焦视图";
+            return kind + " · " + FlowClockText(startSec) + "—" + FlowClockText(end);
+        }
+
+        private static string FlowClockText(int second)
+        {
+            if (second < 0) second = 0;
+            if (second > TimelineWindow.DaySeconds) second = TimelineWindow.DaySeconds;
+            if (second == TimelineWindow.DaySeconds) return "24:00";
+            return (second / 3600).ToString("00") + ":" + ((second % 3600) / 60).ToString("00");
+        }
+
+        private void PaintFlowScore(Graphics g, float x, float y, FlowBoardData data, float detailLimit)
+        {
+            InsightSemanticColors palette = InsightSemanticColors.Current;
+            string score = ((int)Math.Round(data.Report.FocusScore)).ToString();
+            Font metric = _fInsightMetric;
+            SizeF big = g.MeasureString(score, metric);
+            using (SolidBrush ink = new SolidBrush(palette.Text))
+                g.DrawString(score, metric, ink, x, y);
+            using (SolidBrush sub = new SolidBrush(palette.InsightMuted))
+            {
+                g.DrawString("/ 100", _fInsightUnit, sub, x + big.Width + 3f,
+                    y + big.Height - g.MeasureString("/ 100", _fInsightUnit).Height - 3f);
+                float labelX = x + big.Width + 10f + g.MeasureString("/ 100", _fInsightUnit).Width;
+                g.DrawString("专注分", _fInsightBody, sub, labelX,
+                    y + big.Height - g.MeasureString("专注分", _fInsightBody).Height - 2f);
+            }
+            string detail = "最长深度心流 " + FlowDurationCn(data.Report.LongestDeepMs)
+                + " · 最长专注 " + FlowDurationCn(data.Report.LongestFocusMs);
+            float detailX = x + big.Width + 18f + g.MeasureString("/ 100", _fInsightUnit).Width
+                + g.MeasureString("专注分", _fInsightBody).Width;
+            float detailW = Math.Max(80f, detailLimit - detailX);
+            AppText(g, detail, _fInsightSmall, palette.InsightMuted,
+                new RectangleF(detailX, y + 10f, detailW, 18f), false);
         }
 
         private void DrawFlowCapsule(Graphics g, float x, float y, float w, string message)
         {
+            InsightSemanticColors palette = InsightSemanticColors.Current;
             using (GraphicsPath path = RoundedRect(x, y, w, 34f, 12f))
-            using (SolidBrush fill = new SolidBrush(Color.FromArgb(18, Csub)))
-            using (Pen edge = new Pen(Color.FromArgb(40, Csub), 1f))
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(ThemeArt.Active ? 190 : 150, palette.Card)))
+            using (Pen edge = new Pen(palette.ChartGrid, 1f))
             {
                 g.FillPath(fill, path);
                 g.DrawPath(edge, path);
             }
-            using (SolidBrush text = new SolidBrush(Csub))
-                g.DrawString(message, _fSmall, text, new RectangleF(x + 14f, y + 9f, w - 28f, 20f));
+            using (SolidBrush text = new SolidBrush(palette.InsightMuted))
+                g.DrawString(message, _fInsightBody, text, new RectangleF(x + 14f, y + 9f, w - 28f, 20f));
         }
 
-        /// <summary>右上角摘要:今日黄金专注时段(单行) + 干扰源 Top;与核心指标同一行,右对齐排布。</summary>
-        private void PaintFlowCosts(Graphics g, float x, float y, float w, FlowBoardData data)
+        /// <summary>右上角摘要:黄金专注时段 + 对应应用的打断损耗；窄宽度时省略而不是压字。</summary>
+        private void PaintFlowCosts(Graphics g, float costX, float y, float costW, FlowBoardData data, int maxLines)
         {
-            float costX = x + Math.Max(360f, w * 0.52f);
-            float costW = x + w - costX;
-            if (costW < 80f) return;
+            if (costW < 120f) return;
+            InsightSemanticColors palette = InsightSemanticColors.Current;
 
             string goldenText = FlowGoldenLine(data);
-            using (SolidBrush gold = new SolidBrush(FlowGold))
-            using (StringFormat clip = new StringFormat())
-            {
-                clip.Trimming = StringTrimming.EllipsisCharacter;
-                clip.FormatFlags = StringFormatFlags.NoWrap;
-                g.DrawString(goldenText, _fSmall, gold, new RectangleF(costX, y, costW, 15f), clip);
-            }
+            AppText(g, goldenText, _fInsightSmall, palette.InsightHighlight,
+                new RectangleF(costX, y, costW, 18f), false);
 
             if (data.Costs == null || data.Costs.Count == 0)
             {
-                using (SolidBrush sub = new SolidBrush(Csub))
-                    g.DrawString("暂无干扰源样本", _fSmall, sub, costX, y + 15f);
+                AppText(g, "暂无干扰源样本", _fInsightSmall, palette.InsightMuted,
+                    new RectangleF(costX, y + 18f, costW, 18f), false);
                 return;
             }
             int shown = 0;
-            for (int i = 0; i < data.Costs.Count && shown < 2; i++)
+            for (int i = 0; i < data.Costs.Count && shown < maxLines; i++)
             {
                 ContextSwitchStat cost = data.Costs[i];
                 string line = ShortApp(cost.ProcessName) + " · 平均打断损耗 "
                     + (cost.AvgLagSeconds / 60.0).ToString("0.0") + " 分钟";
-                using (SolidBrush brush = new SolidBrush(i == 0 ? FlowFragmented : Csub))
-                    g.DrawString(line, _fSmall, brush, costX, y + (shown + 1) * 15f);
+                AppText(g, line, _fInsightSmall, i == 0 ? palette.FlowFragmented : palette.InsightMuted,
+                    new RectangleF(costX, y + 18f + shown * 16f, costW, 16f), false);
                 shown++;
             }
         }
@@ -220,7 +268,7 @@ namespace KeyMouseStats
         internal static string FlowGoldenLine(FlowBoardData data)
         {
             List<FlowSegment> golden = FlowGoldenSegments(data);
-            string text = "今日黄金时段 · ";
+            string text = (data != null && data.Day.Date == DateTime.Today ? "今日黄金时段" : "当日黄金时段") + " · ";
             if (golden.Count == 0) return text + "暂无专注高峰";
             for (int i = 0; i < golden.Count && i < 2; i++)
             {
@@ -294,33 +342,35 @@ namespace KeyMouseStats
             return row == null ? "未知应用" : ShortApp(row.ProcessName);
         }
 
-        private void PaintFlowBar(Graphics g, float x, float y, float w, FlowBoardData data, out float legendEndX)
+        private void PaintFlowBar(Graphics g, float x, float y, float w, FlowBoardData data)
         {
-            legendEndX = x;
-            float barW = Math.Max(120f, w * 0.5f);
+            InsightSemanticColors palette = InsightSemanticColors.Current;
+            float barW = Math.Max(120f, Math.Min(w * 0.58f, 560f));
             float barH = 8f;
             using (GraphicsPath back = RoundedRect(x, y, barW, barH, 4f))
-            using (SolidBrush fill = new SolidBrush(Color.FromArgb(22, Csub)))
+            using (SolidBrush fill = new SolidBrush(palette.ChartTrack))
                 g.FillPath(fill, back);
 
             long total = data.TotalMs;
             if (total <= 0) return;
             float px = x;
-            px = DrawFlowSlice(g, px, y, barW, barH, data.DeepMs, total, FlowDeep);
-            px = DrawFlowSlice(g, px, y, barW, barH, data.NormalMs, total, FlowNormal);
-            DrawFlowSlice(g, px, y, barW, barH, data.FragmentedMs, total, FlowFragmented);
+            px = DrawFlowSlice(g, px, y, barW, barH, data.DeepMs, total, palette.FlowDeep);
+            px = DrawFlowSlice(g, px, y, barW, barH, data.NormalMs, total, palette.FlowNormal);
+            DrawFlowSlice(g, px, y, barW, barH, data.FragmentedMs, total, palette.FlowFragmented);
 
-            using (SolidBrush sub = new SolidBrush(Csub))
+            using (SolidBrush sub = new SolidBrush(palette.InsightMuted))
             {
-                // 图例按实际文字宽度递推,固定 18px 间距,杜绝「深度心流• 常规活跃」粘连。
-                string[] legend = { "● 深度心流", "● 常规活跃", "● 碎片切换" };
+                // 图例文字 + 对应状态色圆点，颜色与轨道/比例条一致。
+                string[] legend = { "深度心流", "常规活跃", "碎片切换" };
+                Color[] inks = { palette.FlowDeep, palette.FlowNormal, palette.FlowFragmented };
                 float legendX = x;
                 for (int gi = 0; gi < legend.Length; gi++)
                 {
-                    g.DrawString(legend[gi], _fSmall, sub, legendX, y + 13f);
-                    legendX += g.MeasureString(legend[gi], _fSmall).Width + 18f;
+                    using (SolidBrush dot = new SolidBrush(inks[gi]))
+                        g.FillEllipse(dot, legendX, y + 16f, 6f, 6f);
+                    g.DrawString(legend[gi], _fInsightSmall, sub, legendX + 10f, y + 13f);
+                    legendX += g.MeasureString(legend[gi], _fInsightSmall).Width + 28f;
                 }
-                legendEndX = legendX - 18f;   // 返回最后一个图例的右边界(不含尾部间距)
             }
         }
 
@@ -339,13 +389,13 @@ namespace KeyMouseStats
         /// 分钟级轨迹:底带按四态着色,脉冲柱按每分钟击键起伏,
         /// Deep 区间顶部叠加翡翠高光;Idle 仅保留近留白底带。
         /// </summary>
-        private void PaintFlowTrack(Graphics g, float x, float y, float w, FlowBoardData data)
+        private void PaintFlowTrack(Graphics g, RectangleF track, FlowBoardData data)
         {
-            RectangleF track = new RectangleF(x, y, w, 22f);
+            InsightSemanticColors palette = InsightSemanticColors.Current;
             _timelineDrag.Track = track;
 
             using (GraphicsPath back = RoundedRect(track.X, track.Y, track.Width, track.Height, 6f))
-            using (SolidBrush fill = new SolidBrush(Color.FromArgb(20, Csub)))
+            using (SolidBrush fill = new SolidBrush(palette.ChartTrack))
                 g.FillPath(fill, back);
 
             long dayStart = FlowBoard.DayStartMs(_insightDay);
@@ -367,12 +417,13 @@ namespace KeyMouseStats
                 }
             }
 
-            using (SolidBrush deepPulse = new SolidBrush(FlowDeep))
-            using (SolidBrush normalPulse = new SolidBrush(FlowNormal))
-            using (SolidBrush fragPulse = new SolidBrush(FlowFragmented))
-            using (SolidBrush idleBase = new SolidBrush(Color.FromArgb(10, Csub)))
-            using (SolidBrush glow = new SolidBrush(FlowGlow))
-            using (Pen glowEdge = new Pen(Color.FromArgb(150, 64, 220, 180), 1f))
+            using (SolidBrush deepPulse = new SolidBrush(palette.FlowDeep))
+            using (SolidBrush normalPulse = new SolidBrush(palette.FlowNormal))
+            using (SolidBrush fragPulse = new SolidBrush(palette.FlowFragmented))
+            using (SolidBrush idleBase = new SolidBrush(palette.ChartTrack))
+            using (SolidBrush glow = new SolidBrush(track.Height > 220f
+                ? Color.FromArgb(38, palette.FlowDeepHighlight) : palette.FlowDeepHighlight))
+            using (Pen glowEdge = new Pen(Color.FromArgb(150, palette.FlowDeepHighlight), 1f))
             {
                 // 1. 底部状态带:Idle 近留白,其余用低透明状态色锚定区间。
                 for (int i = 0; i < segments.Count; i++)
@@ -385,7 +436,7 @@ namespace KeyMouseStats
                         g.FillRectangle(idleBase, bx0, track.Bottom - 2f, bw, 2f);
                         continue;
                     }
-                    using (SolidBrush baseBrush = new SolidBrush(Color.FromArgb(42, FlowColor(segment.State))))
+                    using (SolidBrush baseBrush = new SolidBrush(Color.FromArgb(42, palette.FlowColor(segment.State))))
                         g.FillRectangle(baseBrush, bx0, track.Bottom - 3f, bw, 3f);
                 }
 
@@ -435,27 +486,33 @@ namespace KeyMouseStats
                     if (segment.State != FlowState.Deep) continue;
                     float bx0, bx1, bw;
                     if (!FlowTrackSpan(segment, track, dayStart, out bx0, out bx1, out bw)) continue;
-                    g.FillRectangle(glow, bx0, track.Y + 1f, bw, 3f);
-                    g.DrawLine(glowEdge, bx0, track.Y + 1.5f, bx0 + bw, track.Y + 1.5f);
+                    g.FillRectangle(glow, bx0, track.Y + 1f, bw, track.Height > 220f ? 2f : 3f);
+                    if (track.Height <= 200f)
+                        g.DrawLine(glowEdge, bx0, track.Y + 1.5f, bx0 + bw, track.Y + 1.5f);
                 }
             }
 
+            // 选中区间的被动联动提示：低透明度范围 + 边界，不改写任何心流状态。
+            PaintFlowSelectionHint(g, track);
+            PaintFlowNowLine(g, track);
+
             // 时间刻度:2 小时视窗用 15 分钟刻度,6 小时内用 30 分钟。
-            using (SolidBrush sub = new SolidBrush(Csub))
-            using (Pen tick = new Pen(Color.FromArgb(48, Csub), 1f))
+            using (SolidBrush sub = new SolidBrush(palette.ChartText))
+            using (Pen tick = new Pen(palette.ChartGrid, 1f))
             {
                 int step = _timelineDrag.SpanSec <= 3600 ? 300
                     : (_timelineDrag.SpanSec <= 7200 ? 900
                     : (_timelineDrag.SpanSec <= 21600 ? 1800
-                    : (_timelineDrag.SpanSec <= 43200 ? 3600 : 4 * 3600)));
+                    : (_timelineDrag.SpanSec <= 43200 ? 3600 : 2 * 3600)));
                 for (int sec = 0; sec <= TimelineWindow.DaySeconds; sec += step)
                 {
                     float tx = TimelineWindow.MapSecToX(sec, track, _timelineDrag.StartSec, _timelineDrag.SpanSec);
                     if (tx < track.X - 1f || tx > track.Right + 1f) continue;
                     g.DrawLine(tick, tx, track.Bottom, tx, track.Bottom + 3f);
-                    if (sec % (step * 2) == 0)
+                    int labelStep = _timelineDrag.SpanSec >= 20 * 3600 ? step * 2 : step;
+                    if (sec % labelStep == 0)
                         g.DrawString((sec / 3600).ToString("00") + ":" + ((sec % 3600) / 60).ToString("00"),
-                            _fSmall, sub, tx - 14f, track.Bottom + 4f);
+                            _fInsightSmall, sub, tx - 15f, track.Bottom + 3f);
                 }
             }
 
@@ -466,7 +523,7 @@ namespace KeyMouseStats
                 float cx = TimelineWindow.MapSecToX(focus, track, _timelineDrag.StartSec, _timelineDrag.SpanSec);
                 if (cx >= track.X && cx <= track.Right)
                 {
-                    using (Pen pen = new Pen(Color.FromArgb(220, Ctext), 1f))
+                    using (Pen pen = new Pen(palette.TimelineCursor, 1.1f) { DashStyle = DashStyle.Dot })
                         g.DrawLine(pen, cx, track.Y - 3f, cx, track.Bottom + 3f);
                 }
             }
@@ -500,15 +557,120 @@ namespace KeyMouseStats
             return baseHeight + (trackHeight - baseHeight - 1f) * (float)Math.Sqrt(ratio);
         }
 
+        private void PaintFlowSelectionHint(Graphics g, RectangleF track)
+        {
+            if (!_rhythmSelection.HasValue || _rhythmSelection.Date.Date != _insightDay.Date
+                || _rhythmSelection.Kind == RhythmIntervalKind.Future) return;
+            double from, to;
+            if (!RhythmSelectionIntersectsFlow(out from, out to)) return;
+            double start = Math.Max(_timelineDrag.StartSec, from);
+            double end = Math.Min(_timelineDrag.EndSec, to);
+            float x0 = track.X + (float)((start - _timelineDrag.StartSec) / _timelineDrag.SpanSec * track.Width);
+            float x1 = track.X + (float)((end - _timelineDrag.StartSec) / _timelineDrag.SpanSec * track.Width);
+            x0 = Math.Max(track.X, Math.Min(track.Right, x0));
+            x1 = Math.Max(track.X, Math.Min(track.Right, x1));
+            if (x1 <= x0) return;
+            InsightSemanticColors palette = InsightSemanticColors.Current;
+            using (SolidBrush wash = new SolidBrush(Color.FromArgb(20, palette.InteractionSelected)))
+                g.FillRectangle(wash, x0, track.Y, Math.Max(1f, x1 - x0), track.Height);
+            using (Pen edge = new Pen(Color.FromArgb(185, palette.InteractionSelected), 1.2f) { DashStyle = DashStyle.Dash })
+            {
+                g.DrawLine(edge, x0, track.Y, x0, track.Bottom);
+                g.DrawLine(edge, x1, track.Y, x1, track.Bottom);
+            }
+        }
+
+        private void PaintFlowNowLine(Graphics g, RectangleF track)
+        {
+            DateTime now = InsightNow();
+            if (now.Date != _insightDay.Date) return;
+            double second = (now - _insightDay).TotalSeconds;
+            if (second < _timelineDrag.StartSec || second > _timelineDrag.EndSec) return;
+            _lastFlowNowSecond = second;
+            float x = track.X + (float)((second - _timelineDrag.StartSec)
+                / Math.Max(1, _timelineDrag.SpanSec) * track.Width);
+            x = Math.Max(track.X, Math.Min(track.Right, x));
+            using (Pen nowPen = new Pen(InsightSemanticColors.Current.TimelineNow, 1.1f) { DashStyle = DashStyle.Dash })
+                g.DrawLine(nowPen, x, track.Y, x, track.Bottom);
+        }
+
+        /// <summary>统一的心流聚焦可用性：只看独立心流数据是否覆盖选中范围，不根据上方四态猜。</summary>
+        private bool CanFocusRhythmSelectionInFlow()
+        {
+            if (!FlowBoard.Available || !_rhythmSelection.HasValue) return false;
+            if (_rhythmSelection.Date.Date != _insightDay.Date) return false;
+            if (_rhythmSelection.Kind == RhythmIntervalKind.Future) return false;
+            if (_flowData == null || _flowDataDay != _insightDay.Date
+                || !_flowData.HasData || _flowData.Report == null) return false;
+            return FlowRangeHasData(_rhythmSelection.StartSecond, _rhythmSelection.EndSecond);
+        }
+
+        private bool FlowRangeHasData(double start, double end)
+        {
+            if (end <= start || _flowData == null) return false;
+            long dayStart = FlowBoard.DayStartMs(_insightDay);
+            long from = dayStart + (long)Math.Floor(start) * 1000L;
+            long to = dayStart + (long)Math.Ceiling(end) * 1000L;
+            if (_flowData.Report != null && _flowData.Report.Segments != null)
+            {
+                for (int i = 0; i < _flowData.Report.Segments.Count; i++)
+                {
+                    FlowSegment segment = _flowData.Report.Segments[i];
+                    if (segment.EndMs > from && segment.StartMs < to) return true;
+                }
+            }
+            if (_flowData.Sessions != null)
+            {
+                for (int i = 0; i < _flowData.Sessions.Count; i++)
+                {
+                    FlowSessionRow row = _flowData.Sessions[i];
+                    if (row.EndMs > from && row.StartMs < to) return true;
+                }
+            }
+            if (_flowData.Bursts != null)
+            {
+                for (int i = 0; i < _flowData.Bursts.Count; i++)
+                {
+                    FlowBurstRow burst = _flowData.Bursts[i];
+                    if (burst.EndMs > from && burst.StartMs < to) return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>联动信息条:前台应用 / 完整标题 / 心流状态 / 局部输入密度。</summary>
         private void PaintFlowDetail(Graphics g, float x, float y, float w, FlowBoardData data)
         {
+            InsightSemanticColors palette = InsightSemanticColors.Current;
             int focus = _timelineDrag.FocusSec;
+            if (focus < 0 && _rhythmSelection.HasValue)
+            {
+                if (_rhythmSelection.Kind == RhythmIntervalKind.Future)
+                {
+                    AppText(g, "选中区间尚未发生 · 不提供心流聚焦",
+                        _fInsightSmall, palette.InsightMuted, new RectangleF(x, y, w, 18f), false);
+                    return;
+                }
+                double from, to;
+                if (!RhythmSelectionIntersectsFlow(out from, out to))
+                {
+                    AppText(g, CanFocusRhythmSelectionInFlow()
+                        ? "选中区间不在当前心流视口 · 可点「心流中查看」显式聚焦"
+                        : "选中区间没有可用的心流记录",
+                        _fInsightSmall, palette.InsightMuted, new RectangleF(x, y, w, 18f), false);
+                    return;
+                }
+                if (!CanFocusRhythmSelectionInFlow())
+                {
+                    AppText(g, "选中区间没有可用的心流记录",
+                        _fInsightSmall, palette.InsightMuted, new RectangleF(x, y, w, 18f), false);
+                    return;
+                }
+            }
             if (focus < 0)
             {
-                using (SolidBrush sub = new SolidBrush(Csub))
-                    g.DrawString("在轨道上拖动可平移视窗 · 滚轮缩放 · 单击选中分钟 · 双击复位全天",
-                        _fSmall, sub, new RectangleF(x, y, w, 18f));
+                AppText(g, "在轨道上拖动可平移视窗 · 滚轮缩放 · 单击选中分钟 · 双击复位全天",
+                    _fInsightSmall, palette.InsightMuted, new RectangleF(x, y, w, 18f), false);
                 return;
             }
 
@@ -524,7 +686,7 @@ namespace KeyMouseStats
                 : FlowAnalyzer.DiagnoseNormalized(data.Report.Normalized, data.Bursts, atMs, FlowUiConfig);
             string reason = FlowReason(state, diag);
 
-            using (SolidBrush sub = new SolidBrush(Csub))
+            using (SolidBrush sub = new SolidBrush(palette.ChartText))
             using (StringFormat clip = new StringFormat())
             {
                 clip.Trimming = StringTrimming.EllipsisCharacter;
@@ -533,7 +695,7 @@ namespace KeyMouseStats
                 if (reason.Length > 0) line += " · " + reason;
                 line += " · 局部 " + density.ToString("0") + " 键/分";
                 if (title.Length > 0) line += " · " + title;
-                g.DrawString(line, _fSmall, sub, new RectangleF(x, y, w, 20f), clip);
+                g.DrawString(line, _fInsightSmall, sub, new RectangleF(x, y, w, 20f), clip);
             }
         }
 
@@ -568,9 +730,11 @@ namespace KeyMouseStats
 
         // ---------------------------------------------------------------- 交互入口
 
-        /// <summary>轨道是否捕获该点(内容坐标)。</summary>
+        /// <summary>轨道是否捕获该点(传入未滚动的内容坐标；内部加当前滚动偏移)。</summary>
         private bool FlowTrackHit(float cx, float cy)
         {
+            if (_insightLayout == null || !_insightLayout.ShowFlow) return false;
+            if (cy < _insightLayout.Viewport.Top || cy > _insightLayout.Viewport.Bottom) return false;
             return _timelineDrag.HitTrack(cx, cy);
         }
 

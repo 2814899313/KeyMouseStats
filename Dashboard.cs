@@ -660,6 +660,8 @@ namespace KeyMouseStats
         private RectangleF _maxRect;
         private Font _fTitle, _fTab, _fH2, _fBody, _fSmall, _fAxis, _fNum, _fNum2, _fChip, _fKey, _fKeySmall, _fKeyTiny;
         private Font _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill;
+        // 时间洞察专用字体：不改变全局 _fH2/_fNum2，避免波及其他页面。
+        private Font _fInsightMetric, _fInsightMetricCompact, _fInsightUnit, _fInsightHeading, _fInsightBody, _fInsightSmall, _fInsightTime, _fInsightAxis;
         private System.Windows.Forms.Timer _timer;
         private readonly System.Windows.Forms.Timer _hoverPaintTimer = new System.Windows.Forms.Timer();
         private readonly System.Windows.Forms.Timer _mouseMoveTimer = new System.Windows.Forms.Timer();
@@ -679,6 +681,8 @@ namespace KeyMouseStats
         private string _crumb = "";
         /// <summary>1.8.0:键盘导航——当前用 Tab 选中的 chip(在 _chips 里的下标,-1 表示没有)。</summary>
         private int _chipFocus = -1;
+        /// <summary>最后一次获得焦点的 chip id；重排/隐藏模块后按 id 迁移，避免下标指向别的控件。</summary>
+        private int _chipFocusId = -1;
         /// <summary>1.8.0:页脚短暂状态提示与它的过期时间。</summary>
         private string _status = "";
         private string _dailyReportPath = "";
@@ -904,6 +908,9 @@ namespace KeyMouseStats
             _seenRefreshSecond = second;
             _refreshPhase++;
             ApplyRefreshMode(mode);
+            if (IsTimelineView && mode != DashboardRefreshMode.None
+                && mode != DashboardRefreshMode.Full)
+                InvalidateInsightLiveRegions();
         }
 
         /// <summary>执行刷新决策。局部模式保留场景缓存,只有 Full 才销毁底板。</summary>
@@ -1374,27 +1381,62 @@ namespace KeyMouseStats
                 return;
             }
             ClearHoverCache();
+            // Phase 2:Esc 先取消持久选择，再轮到心流游标/返回上一层。
+            if (IsTimelineView && e.KeyCode == Keys.Escape && _rhythmSelection.HasValue)
+            {
+                ClearRhythmSelection();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+            // 轨道复合焦点：左右方向键遍历区间，不把每个短区间拆成 Tab 点。
+            if (IsTimelineView && RhythmTrackHasFocus()
+                && (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right))
+            {
+                MoveRhythmSelection(e.KeyCode == Keys.Right ? 1 : -1);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+            // 24h / 矩阵 / 日历：复合焦点 + 方向键遍历，不登记每个格子为 Tab 点。
+            if (RhythmSubviewHasFocus()
+                && (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right
+                    || e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
+            {
+                int dx = e.KeyCode == Keys.Left ? -1 : e.KeyCode == Keys.Right ? 1 : 0;
+                int dy = e.KeyCode == Keys.Up ? -1 : e.KeyCode == Keys.Down ? 1 : 0;
+                MoveRhythmSubviewFocus(dx, dy);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
             // 时光机键盘导航:三重门控缺一不可,否则原样放行给切页 / Tab / Esc 关闭。
             if (IsTimelineView && _timelineDrag.HasCursor)
             {
                 bool shift = (e.Modifiers & Keys.Shift) == Keys.Shift;
                 if (e.KeyCode == Keys.Left)
                 {
-                    if (_timelineDrag.Step(shift ? -TimelineDrag.FastStepSeconds : -TimelineDrag.StepSeconds)) Invalidate();
+                    if (_timelineDrag.Step(shift ? -TimelineDrag.FastStepSeconds : -TimelineDrag.StepSeconds))
+                        SyncRhythmFlowCursorFromDrag();
                     e.Handled = true;
                     e.SuppressKeyPress = true;
                     return;
                 }
                 if (e.KeyCode == Keys.Right)
                 {
-                    if (_timelineDrag.Step(shift ? TimelineDrag.FastStepSeconds : TimelineDrag.StepSeconds)) Invalidate();
+                    if (_timelineDrag.Step(shift ? TimelineDrag.FastStepSeconds : TimelineDrag.StepSeconds))
+                        SyncRhythmFlowCursorFromDrag();
                     e.Handled = true;
                     e.SuppressKeyPress = true;
                     return;
                 }
                 if (e.KeyCode == Keys.Escape)
                 {
-                    if (_timelineDrag.ClearCursor()) Invalidate();
+                    if (_timelineDrag.ClearCursor())
+                    {
+                        _flowCursorInterval = null;
+                        Invalidate();
+                    }
                     e.Handled = true;
                     e.SuppressKeyPress = true;
                     return;
@@ -1409,6 +1451,7 @@ namespace KeyMouseStats
                 int count = Math.Min(_chips.Count, _chipIds.Count);
                 if (count == 0) return;
                 _chipFocus = e.Shift ? (_chipFocus <= 0 ? count - 1 : _chipFocus - 1) : (_chipFocus + 1) % count;
+                _chipFocusId = _chipIds[_chipFocus];
                 Invalidate();
                 e.Handled = true; e.SuppressKeyPress = true;
                 return;
@@ -1476,6 +1519,7 @@ namespace KeyMouseStats
             _keySubview = 0;
             _tab = NormalizeTab(tab);
             if (_tab == TabId.Hours && rhythmView >= 0) _hourView = Math.Min(RhythmViewCount - 1, rhythmView);
+            if (_tab != TabId.Hours || rhythmView >= 0) ClearRhythmSelectionState();
             _hover = -1; _hoverDetail = ""; _chipFocus = -1; _hourlyMenuOpen = false;
             _selectedKeyName = ""; _crumb = ""; _distributionHoverSlice = -1;
             PrepareActivePage(true);
@@ -1489,6 +1533,7 @@ namespace KeyMouseStats
             PersistWindowLayout();   // 关窗前把尺寸与最大化状态记进 Store
             CustomThemeStore.CompositeReady -= OnCustomCompositeReady;
             IconPack.Changed -= OnIconPackChanged;
+            if (_insightToolTip != null) { _insightToolTip.Dispose(); _insightToolTip = null; }
             DisposeSceneCache();
             _loadingTimer.Stop();_loadingTimer.Dispose();
             base.OnFormClosed(e);
@@ -1505,7 +1550,9 @@ namespace KeyMouseStats
             if (_healthEditHost != null && _healthEditHost.Visible) ApplyHealthEdit();
             DisposeHealthHosts();
             foreach (Font font in new Font[] { _fTitle, _fTab, _fH2, _fBody, _fSmall, _fAxis, _fNum, _fNum2, _fChip, _fKey, _fChar,
-                _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill })
+                _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill,
+                _fInsightMetric, _fInsightMetricCompact, _fInsightUnit, _fInsightHeading, _fInsightBody, _fInsightSmall,
+                _fInsightTime, _fInsightAxis })
                 if (font != null) font.Dispose();
         }
 
@@ -1524,7 +1571,9 @@ namespace KeyMouseStats
         private void RebuildFonts()
         {
             Font[] previous = new Font[] { _fTitle, _fTab, _fH2, _fBody, _fSmall, _fAxis, _fNum, _fNum2, _fChip, _fKey, _fKeySmall, _fKeyTiny,
-                _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill };
+                _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill,
+                _fInsightMetric, _fInsightMetricCompact, _fInsightUnit, _fInsightHeading, _fInsightBody, _fInsightSmall,
+                _fInsightTime, _fInsightAxis };
             _fTitle = new Font("Microsoft YaHei UI", 25f, FontStyle.Bold, GraphicsUnit.Pixel);
             _fTab = new Font("Microsoft YaHei UI", 14f, FontStyle.Regular, GraphicsUnit.Pixel);
             _fH2 = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1542,6 +1591,14 @@ namespace KeyMouseStats
             _fHealthLabel = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular, GraphicsUnit.Pixel);
             _fHealthCount = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
             _fHealthPill = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fInsightMetric = new Font("Segoe UI", 28f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fInsightMetricCompact = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fInsightUnit = new Font("Microsoft YaHei UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fInsightHeading = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fInsightBody = new Font("Microsoft YaHei UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fInsightSmall = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fInsightTime = new Font("Consolas", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fInsightAxis = new Font("Segoe UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
             for (int i = 0; i < previous.Length; i++) if (previous[i] != null) previous[i].Dispose();
             if (_fChar != null) { _fChar.Dispose(); _fChar = null; }   // 字符页按需重建
         }
@@ -1886,10 +1943,14 @@ namespace KeyMouseStats
                 if (!_medalHall && BeginHanziScroll(ToContent(p))) return;
                 // 时光机:只有「时间洞察 · 单日时间轴」且起手落在轨道内才捕获,
                 // 其余情况一律放行给标题栏拖动与 chip 点击。
-                if (IsTimelineView)
+                if (!_medalHall && _tab == TabId.Hours)
                 {
                     PointF c = ToContent(p);
-                    if (FlowTrackHit(c.X, c.Y)) { _timelineDrag.BeginDrag(c.X, c.Y); return; }
+                    if (IsTimelineView)
+                    {
+                        if (HandleRhythmSelectionClick(c)) return;
+                        if (FlowTrackHit(c.X, c.Y)) { _timelineDrag.BeginDrag(c.X, c.Y); return; }
+                    }
                 }
                 if (p.Y <= TabY && !Hit(_closeRect, p) && !Hit(_maxRect, p))   // 标题栏区域拖动(避开关闭按钮)
                 {
@@ -1913,7 +1974,8 @@ namespace KeyMouseStats
             }
             if (e.Button != MouseButtons.Left || !_timelineDrag.Active) return;
             PointF p = ToBase(e.Location);
-            if (_timelineDrag.EndDrag(ToContent(p).X)) Invalidate();
+            if (_timelineDrag.EndDrag(ToContent(p).X))
+                SyncRhythmFlowCursorFromDrag();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -1933,10 +1995,12 @@ namespace KeyMouseStats
                     ScrollHanzi(_hanziScroll - e.Delta / 120f * HanziWallLayout.RowPitch * 3);
                 return;
             }
-            if (!IsTimelineView) return;
+            if (_medalHall || _tab != TabId.Hours) return;
             PointF p = ToContent(ToBase(e.Location));
-            if (!FlowTrackHit(p.X, p.Y)) return;
-            if (_timelineDrag.Wheel(e.Delta, p.X)) Invalidate();
+            if (IsTimelineView && FlowTrackHit(p.X, p.Y))
+            {
+                if (_timelineDrag.Wheel(e.Delta, p.X)) { _flowViewCustom = true; Invalidate(); }
+            }
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
@@ -1949,7 +2013,7 @@ namespace KeyMouseStats
                 PointF dp = ToContent(ToBase(e.Location));
                 if (FlowTrackHit(dp.X, dp.Y))
                 {
-                    if (_timelineDrag.ResetView()) Invalidate();
+                    if (_timelineDrag.ResetView()) { _flowViewCustom = false; _flowCursorInterval = null; Invalidate(); }
                     return;
                 }
             }
@@ -2083,7 +2147,6 @@ namespace KeyMouseStats
         {
             if (_medalHall) LeaveMedalHall();
             _insightDay = day.Date > DateTime.Today ? DateTime.Today : day.Date;
-            _sessionPage = 0;
             NavigateTo(TabId.Hours, RhythmViewTimeline);
             Activate();
         }
@@ -2403,7 +2466,7 @@ namespace KeyMouseStats
                 _hoverMoveGate.Cancel();
                 PointF tp = ToContent(e.Location);
                 _mouse = e.Location;
-                if (_timelineDrag.Drag(tp.X, tp.Y)) Invalidate();
+                if (_timelineDrag.Drag(tp.X, tp.Y)) { _flowViewCustom = true; Invalidate(); }
                 return;
             }
             Point ready;
@@ -2453,7 +2516,8 @@ namespace KeyMouseStats
                 int cellHover = _clickActionView ? -1 : ClickCellHoverAt(content);
                 if (cellHover != _clickCellHover) _clickCellHover = cellHover;
             }
-            bool clickable = MedalLogoBounds.Contains(p) || Hit(_closeRect, p) || Hit(_maxRect, p) || Hit(_exportRect, p) || (_tab==TabId.Trend&&!_trendHourly&&h>=0);
+            bool clickable = MedalLogoBounds.Contains(p) || Hit(_closeRect, p) || Hit(_maxRect, p) || Hit(_exportRect, p)
+                || (_tab==TabId.Trend&&!_trendHourly&&h>=0) || _rhythmHover.HasValue;
             if (_tab == TabId.Overview)
             {
                 clickable |= Hit(_activityRect, content) || Hit(_sessionsRect, content);
@@ -2538,7 +2602,8 @@ namespace KeyMouseStats
             int header = Hit(_closeRect, p) ? 1 : Hit(_maxRect, p) ? 2 : Hit(_exportRect, p) ? 3 : MedalLogoBounds.Contains(p) ? 4 : 0;
             int tile = _tab == TabId.Overview ? HitIndex(_overviewTiles, content) + 1 : 0;
             int hourlyTrend = _tab == TabId.Trend && _trendHourly ? HourlyTrendHoverAt(content) + 1 : 0;
-            int hourMatrix = _tab == TabId.Hours && _hourView == RhythmViewMatrix ? HourMatrixHoverAt(content) + 1 : 0;
+            int hourMatrix = _tab == TabId.Hours && _hourView == RhythmViewMatrix
+                ? HourMatrixHoverAt(content) + 1 : 0;
             int key = _tab == TabId.Keys && _keyView == 2 ? _keyboardHoverIndex.Hit(content, false) + 1 : 0;
             int day = _tab == TabId.Day ? HitIndex(_dayHoverRects, content) + 1 : 0;
             int app = 0;
@@ -2573,6 +2638,7 @@ namespace KeyMouseStats
             sig = sig * 31 + insight;
             sig = sig * 31 + _textHoverKind;
             sig = sig * 31 + _textHoverIndex;
+            sig = sig * 31 + RhythmHoverSignature();
             sig = sig * 31 + (_customThemeHover ? 1 : 0);
             // Pointer-following cards must track position even when the hovered data bucket is unchanged.
             if ((_tab == TabId.Text && _textHoverKind >= 0)
@@ -2713,14 +2779,21 @@ namespace KeyMouseStats
                 AddPointerTip(ref union, oldClient, 420, 120);
                 AddPointerTip(ref union, newClient, 420, 120);
             }
+            else if (_tab == TabId.Hours && _hourView == RhythmViewTimeline)
+            {
+                // 时间轴的四态悬停只影响轨道、明细行、空档行和心流联动提示；
+                // 不再把整块正文合并成一个巨大的脏矩形。
+                if (_insightLayout != null)
+                    AddContentRect(ref union, _insightLayout.Timeline);
+                AddContentHits(ref union, _rhythmSessionRowRects, oldContent, newContent);
+                AddContentHits(ref union, _rhythmGapRowRects, oldContent, newContent);
+                AddContentHits(ref union, _segmentBars, oldContent, newContent);
+            }
             else if (_tab == TabId.Hours)
             {
-                // 单日时间轴 / 活跃日历:悬停同时改动远离格子的固定明细行,整块正文一起重绘。
+                // 活跃日历:悬停同时改动远离格子的固定明细行,整块正文一起重绘。
                 AddInsightDateHits(ref union, oldContent, newContent);
                 AddContentRect(ref union, new RectangleF(Cx, 145, Cw, Math.Max(1, PageBottom - 145)));
-                AddContentHits(ref union, _segmentBars, oldContent, newContent);
-                AddPointerTip(ref union, oldClient, 420, 120);
-                AddPointerTip(ref union, newClient, 420, 120);
             }
             else if (_tab == TabId.Trend && _trendHourly)
             {
@@ -2839,6 +2912,8 @@ namespace KeyMouseStats
             _textHoverKind = -1;
             _textHoverIndex = -1;
             _textHoverText = "";
+            _rhythmHover.Clear();
+            UpdateInsightTooltip();
             _hoverDetail = "";
             _hoverSignature = -1;
             Cursor = Cursors.Default;
@@ -2860,9 +2935,16 @@ namespace KeyMouseStats
             }
             else if (_tab == TabId.Hours)
             {
-                // 单日时间轴的强度柱代表"段"而不是"小时",按上一帧登记的可命中矩形定位到具体那一段。
-                if (_hourView == RhythmViewTimeline) return _trackMode > 0 ? _segmentHoverIndex.Hit(p, true) : -1;
-                if (_hourView == RhythmViewHours) return HourBarHoverAt(p);
+                // 单日时间轴：四态区间统一按真实时间命中；强度柱仍按段索引悬停。
+                if (_hourView == RhythmViewTimeline)
+                {
+                    UpdateRhythmHover(p);
+                    return _trackMode > 0 ? _segmentHoverIndex.Hit(p, true) : -1;
+                }
+                if (_hourView == RhythmViewHours)
+                    return HourBarHoverAt(p);
+                if (_hourView == RhythmViewMatrix)
+                    return HourMatrixHoverAt(p);
             }
             return -1;
         }
@@ -3322,7 +3404,13 @@ namespace KeyMouseStats
             string pageTitle = _medalHall ? "荣誉勋章馆" : _tabNames[(int)_tab];
             using (SolidBrush b = new SolidBrush(Csub)) g.DrawString((GujianArt.Active?"山海剑境  /  ":OriArt.Active?"灵光森林  /  ":EuroTruckArt.Active?"长途之路  /  ":WuxiaArt.Active?"碧血丹心  /  ":BalatroArt.Active?"幻彩牌桌  /  ":MinecraftArt.Active?"方块世界  /  ":ResidentArt.Active?"幸存者档案  /  ":CustomArt.Active?"自定义壁纸  /  ":ThemeArt.Dark?"战术终端  /  ":"工作空间  /  ") + pageTitle + (!_medalHall && _crumb.Length>0?"  /  "+_crumb+"   ·   Esc 返回":""), _fSmall, b, 200, 24);
             using (SolidBrush b = new SolidBrush(Ctext)) g.DrawString(pageTitle, _fTitle, b, 198, 61);
-            if(!_medalHall && _tab!=TabId.Text && _tab!=TabId.Heat && _tab!=TabId.Day && (!IsTimelineView || _insightDay.Date==DateTime.Today)){ string badgeShown="今日 · 累积中"; SizeF badgeSize=g.MeasureString(badgeShown,_fSmall); InteractionBadge.Draw(g,new RectangleF(336,74,badgeSize.Width+42,23),_fSmall,"● 今日 · 累积中"); }
+            if (ShouldPaintTodayAccumulatingBadge())
+            {
+                string badgeShown = "今日 · 累积中";
+                SizeF badgeSize = g.MeasureString(badgeShown, _fSmall);
+                InteractionBadge.Draw(g, new RectangleF(336, 74, badgeSize.Width + 42, 23), _fSmall,
+                    "● 今日 · 累积中");
+            }
             string[] descriptions = {
                 "每一次输入，都有迹可循。查看今天的活动与使用习惯。",
                 "沿着时间轴，发现每天的节奏与变化。",
@@ -3339,7 +3427,7 @@ namespace KeyMouseStats
             using (GraphicsPath p = RoundedRect(FrameRight - 204, 72, 204, 42, 12))
             using (SolidBrush b = new SolidBrush(Ccard)) g.FillPath(b, p);
             using (SolidBrush b = new SolidBrush(Cgreen)) g.FillEllipse(b, FrameRight - 190, 88, 6, 6);
-            using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(DateTime.Now.ToString("yyyy.MM.dd   HH:mm:ss"), _fBody, b, FrameRight - 174, 82);
+            using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(InsightNow().ToString("yyyy.MM.dd   HH:mm:ss"), _fBody, b, FrameRight - 174, 82);
             g.Restore(clockState);
             if (!_medalHall && !IconPack.Draw(g, IconPack.SlotFloat, (int)_tab, new RectangleF(716, 7, 110, 110), Ccyan, Ctext))
             {
@@ -3386,6 +3474,37 @@ namespace KeyMouseStats
             }
         }
 
+        /// <summary>仅在当前页明确展示今天、且今天已有活动记录时显示累计中提示。</summary>
+        private bool ShouldPaintTodayAccumulatingBadge()
+        {
+            DateTime today = DateTime.Today;
+            DayRecord todayRecord = Store.Today;
+            if (_medalHall || todayRecord == null || todayRecord.Date.Date != today || todayRecord.IsEmpty)
+                return false;
+
+            switch (_tab)
+            {
+                case TabId.Overview:
+                    return _distributionPeriod == 0;
+                case TabId.Trend:
+                    return _trendHourly ? _hourlyTrendDay.Date == today
+                        : StatsRangeAt(_trendRange) == StatsTimeRange.Today;
+                case TabId.Keys:
+                    return _keySubview == 0 && KeyStatsRangeAt(_keyRange) == StatsTimeRange.Today;
+                case TabId.Apps:
+                    return _appDays == 1;
+                case TabId.Hours:
+                    if (_hourView == RhythmViewTimeline) return _insightDay.Date == today;
+                    if (_hourView == RhythmViewHours)
+                        return StatsRangeAt(_hourRange) == StatsTimeRange.Today;
+                    if (_hourView == RhythmViewMatrix)
+                        return _matrixMode == 0 && StatsRangeAt(_hourRange) == StatsTimeRange.Today;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
         private void PaintKeySubviewChips(Graphics g)
         {
             PaintHeaderChip(g, new RectangleF(500, 62, 96, 28), "按键统计",
@@ -3427,13 +3546,14 @@ namespace KeyMouseStats
 
         private void PaintTabs(Graphics g)
         {
+            int navTop = FrameH < 600f ? 126 : 146;
+            int navPitch = FrameH < 600f ? 32 : 36;
             for (int i = 0; i < NavOrder.Length; i++)
             {
-                // 3.5 精简到 8 页:行距仍为 36、行高 32,给左下的主题选择器留出位置。
-                // 图标、主题符号与字形都按底层 TabId 取,不随侧栏位置变化。
+                // 3.5 精简到 8 页:行距默认 36、行高 32;紧凑高度下压缩行距并隐藏非必要提示。
                 TabId page = NavOrder[i];
                 int pageIndex = (int)page;
-                RectangleF r = new RectangleF(14, 146 + i * 36, 148, 32);
+                RectangleF r = new RectangleF(14, navTop + i * navPitch, 148, 32);
                 _tabRects[i] = r;
                 bool sel = !_medalHall && NavIndexOf(_tab) == i;
                 bool hov = Hit(r, ToBase(_mouse));
@@ -3451,16 +3571,50 @@ namespace KeyMouseStats
                 if (sel)
                     using (SolidBrush b = new SolidBrush(Cblue)) g.FillRectangle(b, 14, r.Y + 9, 3, 14);
             }
+            if (FrameH < 600f)
+            {
+                using (SolidBrush b = new SolidBrush(Cgreen)) g.FillEllipse(b, 24, FrameH - 22, 6, 6);
+                using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(BuildInfo.Version + " · 本地记录 365 天", _fSmall, b, 38, FrameH - 28);
+                return;
+            }
             using (Pen p = new Pen(Cline)) g.DrawLine(p, 24, FrameH - 142, 152, FrameH - 142);
+            PaintSidebarNavigationHint(g, FrameH - 126);
             using (SolidBrush b = new SolidBrush(Csub))
             {
-                g.DrawString("1—9 / ← →   切换页面", _fAxis, b, 24, FrameH - 126);
-                g.DrawString("Tab       选中筛选项", _fAxis, b, 24, FrameH - 104);
-                g.DrawString("Ctrl+C   复制明细", _fAxis, b, 24, FrameH - 82);
-                g.DrawString("Esc       返回 / 关闭", _fAxis, b, 24, FrameH - 60);
+                g.DrawString("Tab       选中筛选项", _fSmall, b, 24, FrameH - 104);
+                g.DrawString("Ctrl+C   复制明细", _fSmall, b, 24, FrameH - 82);
+                g.DrawString("Esc       返回 / 关闭", _fSmall, b, 24, FrameH - 60);
             }
             using (SolidBrush b = new SolidBrush(Cgreen)) g.FillEllipse(b, 24, FrameH - 22, 6, 6);
             using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(BuildInfo.Version + " · 本地记录 365 天", _fSmall, b, 38, FrameH - 28);
+        }
+
+        private void PaintSidebarNavigationHint(Graphics g, float y)
+        {
+            using (SolidBrush brush = new SolidBrush(Csub))
+            using (Pen pen = new Pen(Csub, 1.4f))
+            {
+                const float x = 24f;
+                const float arrowW = 7f;
+                const float gap = 4f;
+                g.DrawString("1—9 /", _fSmall, brush, x, y);
+                float arrowX = x + g.MeasureString("1—9 / ", _fSmall).Width + 1f;
+                float centerY = y + _fSmall.GetHeight(g) * 0.48f;
+                DrawSidebarArrow(g, pen, arrowX, centerY, true);
+                arrowX += arrowW + gap;
+                DrawSidebarArrow(g, pen, arrowX, centerY, false);
+                float labelX = arrowX + arrowW + gap + 2f;
+                g.DrawString("切换页面", _fSmall, brush, labelX, y);
+            }
+        }
+
+        private static void DrawSidebarArrow(Graphics g, Pen pen, float x, float centerY, bool left)
+        {
+            float tipX = left ? x : x + 7f;
+            float tailX = left ? x + 7f : x;
+            g.DrawLine(pen, tailX, centerY, tipX, centerY);
+            g.DrawLine(pen, left ? x + 3f : x + 4f, centerY - 3f, tipX, centerY);
+            g.DrawLine(pen, left ? x + 3f : x + 4f, centerY + 3f, tipX, centerY);
         }
 
         /// <summary>
@@ -3647,7 +3801,7 @@ namespace KeyMouseStats
                     : _tab == TabId.Hours ? RhythmFooterHint() + (_hourRange == 5 && _hourView == RhythmViewMatrix && _matrixMode == 0 ? " · " + allNote : "")
                     : _tab == TabId.Keys && _keyView == 2 ? (_keyMetric == 1 ? "物理键位热力 · 按住时长口径:逐键累计,悬停看平均与最长 · 右上角切换配列 · 导出同时包含两种口径" : "物理键位热力 · 长按计一次 · 右上角切换配列 · 导出包含配列外已归位按键") + (_keyRange == 5 ? " · " + allNote : "")
                     : _tab == TabId.Keys && _keyView == 1 ? "首次按下计 1 次 · 长按去重 · 左右合并 · 本页导出组合动作" + (_keyRange == 5 ? " · " + allNote : "")
-                    : _tab == TabId.Keys && _keyMetric == 1 ? "按住时长从 1.7.3 起采集 · 长按只计一次 · 可切换时间范围 · 本页导出按住时长明细" + (_keyRange == 5 ? " · " + allNote : "")
+                    : _tab == TabId.Keys && _keyMetric == 1 ? "按住时长自 v1.7.3 起采集，更早的日期没有数据 · 长按只计一次 · 可切换时间范围 · 本页导出按住时长明细" + (_keyRange == 5 ? " · " + allNote : "")
                     : _tab == TabId.Keys ? (_keyRange == 5 ? allNote : "")
                     : _tab == TabId.Heat ? (_clickActionView ? ClickRangeName() + " · 鼠标动作 · 方向/甩动/拖拽/点击均来自相对鼠标数据" : "九宫格按所选屏幕计算 · 单屏放大可看更细的格位 · " + (ClickStatsRange() == StatsTimeRange.AllAvailable ? ClickCoverageNote() : "位置明细保留 30 天"))
                     : _tab == TabId.Overview ? "本段 " + (ActivityMonitor.CurrentSession == null ? "--" : ActivityMonitor.FormatDuration(ActivityMonitor.CurrentSession.Seconds)) + " · 今日峰值 " + Store.Today.PeakApm + " APM · 实时键 " + LiveRate.KeysPerMin + " / 点 " + LiveRate.ClicksPerMin
@@ -3701,12 +3855,44 @@ namespace KeyMouseStats
         /// </summary>
         private void PaintFocusRing(Graphics g)
         {
-            if (_chipFocus >= _chips.Count) { _chipFocus = -1; return; }
-            if (_chipFocus < 0) return;
+            if (_chipFocus < 0) { _chipFocusId = -1; return; }
+            if (_chipFocusId >= 0)
+            {
+                int found = -1;
+                for (int i = 0; i < _chipIds.Count; i++)
+                    if (_chipIds[i] == _chipFocusId) { found = i; break; }
+                if (found < 0)
+                {
+                    // 模块被隐藏后，焦点按 id 迁移到最近的可见父级(时间轴 / 子视图主卡)。
+                    int parent = _tab == TabId.Hours && IsTimelineView ? RhythmTimelineChipId : RhythmSubviewChipId;
+                    for (int i = 0; i < _chipIds.Count; i++)
+                        if (_chipIds[i] == parent) { found = i; break; }
+                    if (found < 0) { _chipFocus = -1; _chipFocusId = -1; return; }
+                }
+                _chipFocus = found;
+                _chipFocusId = _chipIds[_chipFocus];
+            }
+            if (_chipFocus >= _chips.Count) { _chipFocus = -1; _chipFocusId = -1; return; }
             RectangleF focus = _chips[_chipFocus];
-            using (GraphicsPath ring = RoundedRect(focus.X + ContentX - 2, focus.Y + ContentY - 2,
-                focus.Width + 4, focus.Height + 4, StepChipRadius + 1))
-            using (Pen pen = new Pen(Ccyan, 1.8f)) g.DrawPath(pen, ring);
+            bool contentFocus = _tab == TabId.Hours
+                && (IsTimelineView ? _insightLayout != null : _subviewLayout != null);
+            GraphicsState state = g.Save();
+            try
+            {
+                if (contentFocus)
+                {
+                    RectangleF view = IsTimelineView && _insightLayout != null ? _insightLayout.Viewport
+                        : _subviewLayout != null ? _subviewLayout.Viewport : RectangleF.Empty;
+                    if (view.Width > 0f && view.Height > 0f)
+                        g.SetClip(new RectangleF(ContentX + view.X - 2f, ContentY + view.Y - 2f,
+                            view.Width + 4f, view.Height + 4f), CombineMode.Intersect);
+                }
+                Color ringColor = contentFocus ? InsightSemanticColors.Current.InteractionFocus : Ccyan;
+                using (GraphicsPath ring = RoundedRect(focus.X + ContentX - 2, focus.Y + ContentY - 2,
+                    focus.Width + 4, focus.Height + 4, StepChipRadius + 1))
+                using (Pen pen = new Pen(ringColor, 1.8f)) g.DrawPath(pen, ring);
+            }
+            finally { g.Restore(state); }
         }
 
         /// <summary>主题侧栏图标的编号。数组比标签页少一项时夹到末项,不让以后加页变成运行时越界。</summary>
@@ -3954,7 +4140,7 @@ namespace KeyMouseStats
             {
                 PaintDistributionPeriodChips(g, Cx, cardY);
                 if (_overviewKeyboard) PaintKeyboardDistribution(g, Cx, cardY, cardH);
-                else PaintMouseDistribution(g, Cx, cardY, cardH);
+                else PaintInputDistribution(g, Cx, cardY, ovLeft, cardH);
             }
 
             // 右卡:最常按键(累计)。3.0:条数随卡片高度扩展 —— 基准 5 条(178px ÷ 34px),
@@ -3981,7 +4167,7 @@ namespace KeyMouseStats
         {
             _distributionMouseRect = new RectangleF(x + 272, y + 7, 56, ToggleChipHeight);
             _distributionKeyboardRect = new RectangleF(x + 336, y + 7, 56, ToggleChipHeight);
-            PaintToggleChip(g, _distributionMouseRect, "鼠标", !_overviewKeyboard, DistributionMouseChipId);
+            PaintToggleChip(g, _distributionMouseRect, "输入", !_overviewKeyboard, DistributionMouseChipId);
             PaintToggleChip(g, _distributionKeyboardRect, "键盘", _overviewKeyboard, DistributionKeyboardChipId);
         }
 
@@ -4027,19 +4213,19 @@ namespace KeyMouseStats
             }
             else
             {
-                long left, right, middle, extra;
-                MousePeriodValues(out left, out right, out middle, out extra);
-                total = left + right + middle + extra;
+                long clicks, wheel, keys;
+                InputPeriodValues(out clicks, out wheel, out keys);
+                total = clicks + wheel + keys;
                 if (total > 0)
                 {
-                    long max = Math.Max(left, Math.Max(right, Math.Max(middle, extra)));
-                    best = max == left ? "左键" : max == right ? "右键" : max == middle ? "中键" : "侧键";
+                    long max = Math.Max(clicks, Math.Max(wheel, keys));
+                    best = max == clicks ? "点击" : max == wheel ? "滚轮" : "击键";
                 }
             }
 
             string summary = total > 0
-                ? (_overviewKeyboard ? "键盘 · " : "鼠标 · ") + Analysis.FmtCount(total) + " 次 · 最多 " + best
-                : (_overviewKeyboard ? "键盘 · 该时段暂无记录" : "鼠标 · 该时段暂无记录");
+                ? (_overviewKeyboard ? "键盘 · " : "输入 · ") + Analysis.FmtCount(total) + " 次 · 最多 " + best
+                : (_overviewKeyboard ? "键盘 · 该时段暂无记录" : "输入 · 该时段暂无记录");
             RectangleF area = CompactOverviewSummaryRect(x, y, w, cardH);
             AppText(g, summary, _fSmall, Csub, area, false);
         }
@@ -4171,22 +4357,41 @@ namespace KeyMouseStats
         /// <summary>分布环的笔宽。两种模式一致,切模式时环不换粗细。</summary>
         internal const float DistributionRingStroke = 18f;
 
-        /// <summary>鼠标分布卡:环 + 图例。</summary>
-        private void PaintMouseDistribution(Graphics g, float x, float y, float cardH)
+        /// <summary>输入构成卡:环(点击 / 滚轮 / 击键)+ 图例。</summary>
+        private void PaintInputDistribution(Graphics g, float x, float y, float cardW, float cardH)
         {
-            long left, right, middle, extra;
+            long clicks, wheel, keys, left, right, middle, extra;
+            InputPeriodValues(out clicks, out wheel, out keys);
             MousePeriodValues(out left, out right, out middle, out extra);
             RectangleF ring = DistributionRingRect(x, y, cardH);
             float stroke = DistributionRingStrokeFor(cardH);
             PaintDonut(g, ring.X + ring.Width / 2f, ring.Y + ring.Height / 2f, ring.Width / 2f, stroke,
-                left, right, middle, extra);
+                new long[] { clicks, wheel, keys }, InputSliceNames);
             // 图例与键盘模式同一列起点(环右沿 + 20),两种模式的版式才对得上。
-            float gap = 44f + Math.Min(20f, Math.Max(0f, ring.Height - 176f) * 0.16f);
-            PaintMouseLegend(g, ring.Right + 20f, y + 42f + Math.Max(0f, ring.Height - 176f) * 0.5f, gap);
+            float gap = 42f + Math.Min(20f, Math.Max(0f, ring.Height - 176f) * 0.16f);
+            float legendX = ring.Right + 20f;
+            PaintInputLegend(g, legendX, y + 42f + Math.Max(0f, ring.Height - 176f) * 0.5f, gap,
+                x + cardW - 10f - (legendX + 17f), clicks, wheel, keys, left, right, middle, extra);
         }
 
         /// <summary>
-        /// 按 _distributionPeriod 从 Store.History 聚合鼠标四键。
+        /// 按 _distributionPeriod 聚合三路输入通道。旧版这一格画的是左/右/中/侧四键,
+        /// 而左键常年占九成以上,整圈只剩一个颜色 —— 环这个形态就没承载信息了。
+        /// 三路通道量级接近,占比才读得出来;四键细分退到图例的副标里。
+        /// </summary>
+        internal void InputPeriodValues(out long clicks, out long wheel, out long keys)
+        {
+            StatsDateRange bounds = StatsTimeRangeResolver.Resolve(StatsRangeAt(_distributionPeriod), DateTime.Today);
+            clicks = 0; wheel = 0; keys = 0;
+            foreach (DayRecord day in Store.SnapshotHistory())
+            {
+                if (day == null || !bounds.Contains(day.Date)) continue;
+                clicks += day.Clicks; wheel += day.Wheel; keys += day.Keys;
+            }
+        }
+
+        /// <summary>
+        /// 按 _distributionPeriod 从 Store.History 聚合鼠标四键(图例副标用)。
         /// 旧版这里直接读 Store.Total(建库以来全量、且含已归档月份),而键盘侧是
         /// DistributionStart 起 ≤365 天的窗口 —— 同一张卡上两个环的时间口径完全不同,
         /// 切一次模式数字毫无可比性。现在两边共用同一个时间维度。
@@ -4202,30 +4407,29 @@ namespace KeyMouseStats
             }
         }
 
-        private static readonly string[] MouseSliceNames = { "左键", "右键", "中键", "侧键" };
+        private static readonly string[] InputSliceNames = { "点击", "滚轮", "击键" };
 
-        /// <summary>鼠标四键的身份色。用方法而不是静态数组:静态字段初始化器在 Dashboard
+        /// <summary>三路输入通道的身份色。用方法而不是静态数组:静态字段初始化器在 Dashboard
         /// 的静态构造期跑,那时去读依赖 ArtTheme 的 Cblue/Cgreen 属性容易踩初始化顺序。</summary>
-        private static Color MouseSliceColor(int index)
+        private static Color InputSliceColor(int index)
         {
             switch (index)
             {
                 case 0: return Cblue;
                 case 1: return Cgreen;
-                case 2: return Corange;
-                default: return Cpurple;
+                default: return Corange;
             }
         }
 
-        private void PaintDonut(Graphics g, float cx, float cy, float r, float stroke, long left, long right, long mid, long xb)
+        private void PaintDonut(Graphics g, float cx, float cy, float r, float stroke, long[] vals, string[] names)
         {
-            long[] vals = { left, right, mid, xb };
-            long total = left + right + mid + xb;
+            long total = 0;
+            for (int i = 0; i < vals.Length; i++) total += vals[i];
             RectangleF rect = new RectangleF(cx - r, cy - r, r * 2, r * 2);
             _distributionRing = rect;
             _distributionRingStroke = stroke;
             _distributionRingValues = vals;
-            _distributionRingNames = MouseSliceNames;
+            _distributionRingNames = names;
             float scale = r / 88f;
             if (scale < 1f) scale = 1f;
 
@@ -4248,27 +4452,27 @@ namespace KeyMouseStats
             if(GujianArt.Active)GujianArt.RingAura(g,rect);
             else if(OriArt.Active)OriArt.RingAura(g,rect);
             float start = -90f;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < vals.Length; i++)
             {
                 if (draw[i] <= 0f) continue;
                 float sweep = draw[i];
                 // 间隙从扇区自身角度里内缩,而 start 累加的是 draw[i] ——
                 // 两者严格守恒,不会再出现「抬到 0.4° 的碎扇区压到下一块身上」。
                 float inset = Math.Min(1.2f, sweep / 4);
-                Color color = i == hovered ? ArtTheme.Mix(MouseSliceColor(i), Ctext, .25f) : MouseSliceColor(i);
+                Color color = i == hovered ? ArtTheme.Mix(InputSliceColor(i), Ctext, .25f) : InputSliceColor(i);
                 using (Pen pen = new Pen(color, i == hovered ? stroke + 4 : stroke))
                     g.DrawArc(pen, rect, start + inset, Math.Max(0.1f, sweep - inset * 2));
                 start += sweep;
             }
 
-            if (hovered >= 0 && hovered < 4)
+            if (hovered >= 0 && hovered < vals.Length)
             {
                 int slice = hovered;
                 using (StringFormat center = new StringFormat { Alignment = StringAlignment.Center })
                 using (SolidBrush text = new SolidBrush(Ctext))
                 using (SolidBrush sub = new SolidBrush(Csub))
                 {
-                    g.DrawString(MouseSliceNames[slice], _fBody, text, new RectangleF(cx - 53 * scale, cy - 46 * scale, 106 * scale, 24 * scale), center);
+                    g.DrawString(names[slice], _fBody, text, new RectangleF(cx - 53 * scale, cy - 46 * scale, 106 * scale, 24 * scale), center);
                     g.DrawString(Analysis.FmtCount(vals[slice]) + " 次", scale >= 1.3f ? _fNum : _fNum2, text,
                         new RectangleF(cx - 70 * scale, cy - 20 * scale, 140 * scale, 36 * scale), center);
                     g.DrawString("占比 " + (100.0 * vals[slice] / total).ToString("0.0", CultureInfo.InvariantCulture) + "%",
@@ -4287,8 +4491,8 @@ namespace KeyMouseStats
                 using (SolidBrush b = new SolidBrush(Csub))
                 {
                     Font font = scale >= 1.3f ? _fBody : _fSmall;
-                    SizeF sz = g.MeasureString("次点击", font);
-                    g.DrawString("次点击", font, b, cx - sz.Width / 2, cy + 11 * scale);
+                    SizeF sz = g.MeasureString("次输入", font);
+                    g.DrawString("次输入", font, b, cx - sz.Width / 2, cy + 11 * scale);
                 }
             }
         }
@@ -4506,33 +4710,52 @@ namespace KeyMouseStats
                 slot++;
             }
         }
-        /// <summary>鼠标图例。数值必须与 PaintDonut 同源(同一时间段),否则环和图例会各说各话。</summary>
-        private void PaintMouseLegend(Graphics g, float x, float y, float gap)
+        /// <summary>
+        /// 输入构成图例。数值必须与 PaintDonut 同源(同一时间段),否则环和图例会各说各话。
+        /// 「点击」多挂一行四键细分 —— 环上只留三档,左/右/中/侧的明细从这里读。
+        /// </summary>
+        private void PaintInputLegend(Graphics g, float x, float y, float gap, float width,
+            long clicks, long wheel, long keys, long left, long right, long middle, long extra)
         {
-            long left, right, middle, extra;
-            MousePeriodValues(out left, out right, out middle, out extra);
-            long[] vals = { left, right, middle, extra };
-            string[] names = { "左键", "右键", "中键", "侧键" };
-            long total = left + right + middle + extra;
+            long[] vals = { clicks, wheel, keys };
+            long total = clicks + wheel + keys;
             int hovered = _distributionHoverSlice;
+            string detail = clicks > 0
+                ? "左 " + Analysis.FmtCount(left) + " · 右 " + Analysis.FmtCount(right)
+                  + " · 中 " + Analysis.FmtCount(middle) + " · 侧 " + Analysis.FmtCount(extra)
+                : null;
+            // 100% 下图例列只有 100px 出头,四键细分一行放不下,拆成两行;宽屏下保持一行。
+            string[] detailLines = null;
+            if (detail != null)
+            {
+                detailLines = g.MeasureString(detail, _fSmall).Width <= width
+                    ? new[] { detail }
+                    : new[] { "左 " + Analysis.FmtCount(left) + " · 右 " + Analysis.FmtCount(right),
+                              "中 " + Analysis.FmtCount(middle) + " · 侧 " + Analysis.FmtCount(extra) };
+            }
 
             float rowY = y;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < vals.Length; i++)
             {
-                // 鼠标图例只参与悬停高亮,不登记进 _chips —— 点它没有下钻动作,
+                // 输入图例只参与悬停高亮,不登记进 _chips —— 点它没有下钻动作,
                 // 多出来的 Tab 停靠点只会让键盘遍历变长。
-                RectangleF row = new RectangleF(x - 2, rowY - 2, 120, 40);
+                float rowH = i == 0 && detailLines != null ? 40f + 16f * detailLines.Length : 40f;
+                RectangleF row = new RectangleF(x - 2, rowY - 2, 120, rowH);
                 _distributionLegendRects.Add(row);
                 _distributionLegendSlices.Add(i);
-                using (SolidBrush b = new SolidBrush(MouseSliceColor(i)))
+                using (SolidBrush b = new SolidBrush(InputSliceColor(i)))
                     g.FillEllipse(b, x, rowY + 5, 9, 9);
-                using (SolidBrush b = new SolidBrush(i == hovered ? MouseSliceColor(i) : Ctext))
-                    g.DrawString(names[i], _fBody, b, x + 17, rowY);
+                using (SolidBrush b = new SolidBrush(i == hovered ? InputSliceColor(i) : Ctext))
+                    g.DrawString(InputSliceNames[i], _fBody, b, x + 17, rowY);
                 string pct = total > 0 ? (100f * vals[i] / total).ToString("0.0", CultureInfo.InvariantCulture) + "%" : "--";
                 string txt = Analysis.FmtCount(vals[i]) + "  ·  " + pct;
                 using (SolidBrush b = new SolidBrush(Csub))
                     g.DrawString(txt, _fBody, b, x + 17, rowY + 17);
-                rowY += gap;
+                if (i == 0 && detailLines != null)
+                    for (int line = 0; line < detailLines.Length; line++)
+                        using (SolidBrush b = new SolidBrush(Csub))
+                            g.DrawString(detailLines[line], _fSmall, b, x + 17, rowY + 36 + line * 16f);
+                rowY += gap + (rowH - 40f);
             }
         }
 
@@ -4832,7 +5055,9 @@ namespace KeyMouseStats
             // 未选中字色统一走 FilterInkColor():纯色主题下它就是 Csub(与旧版逐像素一致),
             // 美术主题下自动抬到 214/255 的 Ctext —— 否则 Csub 压在美术底板上只有 1.3~1.9:1。
             using (SolidBrush b = new SolidBrush(sel ? ChipSelectedInk() : hov ? Ctext : FilterInkColor()))
-            using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(text, font, b, r, format);
         }
 
@@ -4903,6 +5128,11 @@ namespace KeyMouseStats
         /// </summary>
         internal void PaintStepChip(Graphics g, RectangleF r, string text, bool enabled, int id)
         {
+            PaintStepChip(g, r, text, enabled, id, null);
+        }
+
+        internal void PaintStepChip(Graphics g, RectangleF r, string text, bool enabled, int id, Color? disabledInk)
+        {
             bool hover = enabled && Hit(r, ContentMouse());
             if (enabled) _chipLedger.Add(id, r);
             using (GraphicsPath path = RoundedRect(r.X, r.Y, r.Width, r.Height, StepChipRadius))
@@ -4910,9 +5140,12 @@ namespace KeyMouseStats
                 using (SolidBrush fill = new SolidBrush(hover ? Ccard2 : Ccard)) g.FillPath(fill, path);
                 using (Pen edge = new Pen(Cline)) g.DrawPath(edge, path);
             }
-            Color ink = !enabled ? StepDisabledInk : hover ? Ctext : FilterInkColor();
+            Color ink = !enabled ? (disabledInk.HasValue ? disabledInk.Value : StepDisabledInk)
+                : hover ? Ctext : FilterInkColor();
             using (SolidBrush brush = new SolidBrush(ink))
-            using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(text, _fChip, brush, r, format);
         }
 
@@ -5276,7 +5509,9 @@ namespace KeyMouseStats
                 }
                 else
                 {
-                    using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center,
+                        LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter,
+                        FormatFlags = StringFormatFlags.NoWrap })
                     using (SolidBrush brush = new SolidBrush(ink))
                         g.DrawString(labels[i], _fChip, brush, r, format);
                 }
@@ -5346,7 +5581,7 @@ namespace KeyMouseStats
             if (data.Samples == 0)
             {
                 AppText(g, "该区间没有按键时长样本", _fNum2, Ctext, new RectangleF(Cx + 30, 300, 500, 40), false);
-                AppText(g, "按住时长从 1.7.3 起采集；更早的日期不会有数据。", _fBody, Csub, new RectangleF(Cx + 30, 345, 500, 30), false);
+                AppText(g, "按住时长自 v1.7.3 起采集，更早的日期没有数据", _fBody, Csub, new RectangleF(Cx + 30, 345, 500, 30), false);
                 return;
             }
             double peak = 1;
@@ -6579,7 +6814,7 @@ namespace KeyMouseStats
                 _fSmall, Csub, new RectangleF(rx + 24, profileY + 62, rw - 48, 18), false);
             AppText(g, "记录 " + keyDays + " 天 · " + (combos ? "长按计一次" : "键鼠比 " + MouseKeyRatio(src)),
                 _fSmall, Csub, new RectangleF(rx + 24, profileY + 88, rw - 48, 18), false);
-            AppText(g, combos ? "组合动作按首次按下计 1 次" : "按住时长从 1.7.3 起采集",
+            AppText(g, combos ? "组合动作按首次按下计 1 次" : "按住时长自 v1.7.3 起采集，更早的日期没有数据",
                 _fAxis, Color.FromArgb(150, Csub), new RectangleF(rx + 24, profileY + 114, rw - 48, 16), false);
         }
 
@@ -6596,7 +6831,7 @@ namespace KeyMouseStats
                 _fSmall, Csub, new RectangleF(x, y + 24, w, 18), false);
             AppText(g, "记录 " + keyDays + " 天 · " + (combos ? "长按计一次" : "键鼠比 " + MouseKeyRatio(src)),
                 _fSmall, Csub, new RectangleF(x, y + 48, w, 18), false);
-            AppText(g, combos ? "组合动作按首次按下计 1 次" : "按住时长从 1.7.3 起采集",
+            AppText(g, combos ? "组合动作按首次按下计 1 次" : "按住时长自 v1.7.3 起采集，更早的日期没有数据",
                 _fAxis, Color.FromArgb(150, Csub), new RectangleF(x, y + 72, w, 16), false);
             if (h < 160f) return;
 

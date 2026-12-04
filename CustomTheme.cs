@@ -377,6 +377,25 @@ namespace KeyMouseStats
             get { lock (PaintGate) return Composites.Count; }
         }
 
+        /// <summary>估算当前进程内自定义壁纸合成缓存占用的位图字节数（BGRA 4 字节/像素）。</summary>
+        internal static long CompositeCacheBytes
+        {
+            get
+            {
+                lock (PaintGate)
+                {
+                    long bytes = 0;
+                    for (int i = 0; i < Composites.Count; i++)
+                    {
+                        CompositeEntry entry = Composites[i];
+                        if (entry != null && entry.Bitmap != null)
+                            bytes += (long)entry.Bitmap.Width * entry.Bitmap.Height * 4L;
+                    }
+                    return bytes;
+                }
+            }
+        }
+
         internal static List<CustomThemeSkin> Skins
         {
             get

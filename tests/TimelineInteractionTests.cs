@@ -237,9 +237,11 @@ internal static class TimelineInteractionTests
             "Idle 必须比碎片段更低对比度");
 
         string golden = Dashboard.FlowGoldenLine(data);
-        Check(golden.StartsWith("今日黄金时段 · "), "黄金时段摘要固定前缀");
+        Check(golden.StartsWith("当日黄金时段 · "), "历史日期使用当日前缀");
         Check(golden.IndexOf("\n") < 0, "黄金时段摘要必须单行");
         Check(golden.IndexOf(" / ") > 0, "两个黄金时段应以 / 横向拼接");
+        data.Day = DateTime.Today;
+        Check(Dashboard.FlowGoldenLine(data).StartsWith("今日黄金时段 · "), "今天使用今日前缀");
     }
 
     /// <summary>9. 清爽版降级判定。</summary>
