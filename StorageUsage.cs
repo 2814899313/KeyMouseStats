@@ -7,13 +7,39 @@ using System.Windows.Forms;
 namespace KeyMouseStats
 {
     /// <summary>
+    /// 每日占用快照。旧格式只记总量,分项不可考,HasSplit=false。
+    /// </summary>
+    internal struct StorageSample
+    {
+        public DateTime Date;
+        public bool HasSplit;
+        public long Core, Report, Backup, Theme;
+        public long LegacyTotal;
+
+        public static StorageSample Legacy(DateTime date, long total)
+        {
+            StorageSample sample = new StorageSample();
+            sample.Date = date.Date;
+            sample.LegacyTotal = total;
+            return sample;
+        }
+
+        /// <summary>数据区总量;旧格式行只有这个值。</summary>
+        public long Data
+        {
+            get { return HasSplit ? Core + Report + Backup + Theme : LegacyTotal; }
+        }
+    }
+
+    /// <summary>
     /// 小组件「存储」页的只读占用快照。
     ///
-    /// 口径刻意分成四块,且只统计本程序自己管理的文件:
+    /// 口径刻意分成五块,且只统计本程序自己管理的文件:
     ///   程序本体 = 当前 exe;
-    ///   历史备份 = stats.txt.bak + backup\ 每日备份;
-    ///   核心统计 = stats.txt;
-    ///   日报归档 = 日报\ 下的 Markdown。
+    ///   历史备份 = stats.txt.bak + backup\ 每日备份 + backup_v2\ 迁移现场;
+    ///   核心统计 = stats.txt + 年目录月文件 + 勋章台账 + 存储历史 + 诊断日志;
+    ///   日报归档 = 日报\ 下的 Markdown;
+    ///   主题图标 = themes\ 下的主题与图标包。
     /// Rime 的 commit_log.csv 是外部只读文件,单独列出,不计入本程序占用。
     /// </summary>
     internal sealed class StorageUsage
@@ -22,6 +48,7 @@ namespace KeyMouseStats
         public long BackupBytes;
         public long CoreBytes;
         public long ReportBytes;
+        public long ThemeBytes;
         /// <summary>外部 Rime 日志;不存在时为 false、字节为 0。</summary>
         public bool CharacterExists;
         public long CharacterBytes;
@@ -29,18 +56,27 @@ namespace KeyMouseStats
         /// <summary>相对昨天快照的今日增量；首次记录没有昨天快照时 HasTodayGrowth=false。</summary>
         public bool HasTodayGrowth, HasYesterdayGrowth;
         public long TodayGrowthBytes, YesterdayGrowthBytes;
+        /// <summary>按日期升序、只含分项快照的每日记录,最多 90 天;绘制路径只读这份缓存。</summary>
+        public List<StorageSample> History = new List<StorageSample>();
 
         private static readonly object HistoryLock = new object();
 
+        /// <summary>勋章台账、存储历史与诊断日志:本程序自己的小文件,归入核心统计。</summary>
+        private static readonly string[] BookkeepingFiles = {
+            "medal-ledger-v1.txt", "medal-explore-v1.txt",
+            "storage-history-v2.txt", "storage-history.txt",
+            "diagnostics.log", "db-diagnostics.log"
+        };
+
         public long ProgramTotal
         {
-            get { return ProgramBytes + BackupBytes + CoreBytes + ReportBytes; }
+            get { return ProgramBytes + DataBytes; }
         }
 
         /// <summary>数据区占用，不含程序本体；日增量用这个口径，避免换 exe 把增长算进数据。</summary>
         public long DataBytes
         {
-            get { return BackupBytes + CoreBytes + ReportBytes; }
+            get { return BackupBytes + CoreBytes + ReportBytes + ThemeBytes; }
         }
 
         public static StorageUsage Measure()
@@ -53,10 +89,14 @@ namespace KeyMouseStats
         {
             StorageUsage usage = new StorageUsage();
             usage.ProgramBytes = FileBytes(exePath);
-            usage.CoreBytes = FileBytes(Path.Combine(dataDirectory, "stats.txt")) + MonthlyBytes(dataDirectory);
+            usage.CoreBytes = FileBytes(Path.Combine(dataDirectory, "stats.txt"))
+                + MonthlyBytes(dataDirectory)
+                + BookkeepingBytes(dataDirectory);
             usage.BackupBytes = FileBytes(Path.Combine(dataDirectory, "stats.txt.bak"))
-                + FolderBytes(Path.Combine(dataDirectory, "backup"));
+                + FolderBytes(Path.Combine(dataDirectory, "backup"))
+                + FolderBytes(Path.Combine(dataDirectory, "backup_v2"));
             usage.ReportBytes = FolderBytes(Path.Combine(dataDirectory, "日报"));
+            usage.ThemeBytes = FolderBytes(Path.Combine(dataDirectory, "themes"));
             usage.CharacterPath = characterPath ?? "";
             usage.CharacterBytes = FileBytes(usage.CharacterPath);
             usage.CharacterExists = usage.CharacterBytes > 0;
@@ -67,63 +107,117 @@ namespace KeyMouseStats
         /// <summary>
         /// 记录每日总占用，并计算今天/昨天相对前一天的增量。
         /// 只写本程序数据目录下的一行一天快照；从首次使用该版本开始积累，缺失的前一天显示 —。
+        /// 历史文件始终可读（测试/预览进程也要画曲线），只有落盘才要求 CanPersist。
         /// </summary>
         public static void TrackDaily(StorageUsage usage, string dataDirectory)
         {
             if (usage == null || string.IsNullOrEmpty(dataDirectory)) return;
-            if (!Store.CanPersist) return;   // 测试/预览进程不写用户的存储历史
             lock (HistoryLock)
             {
                 try
                 {
                     string path = Path.Combine(dataDirectory, "storage-history-v2.txt");
-                    SortedDictionary<DateTime, long> history = new SortedDictionary<DateTime, long>();
-                    if (File.Exists(path))
-                    {
-                        foreach (string line in File.ReadAllLines(path))
-                        {
-                            int split = line.IndexOf('|');
-                            if (split <= 0) continue;
-                            DateTime date;
-                            long bytes;
-                            if (DateTime.TryParseExact(line.Substring(0, split), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
-                                System.Globalization.DateTimeStyles.None, out date)
-                                && long.TryParse(line.Substring(split + 1), System.Globalization.NumberStyles.Integer,
-                                    System.Globalization.CultureInfo.InvariantCulture, out bytes)
-                                && bytes >= 0)
-                                history[date.Date] = bytes;
-                        }
-                    }
+                    SortedDictionary<DateTime, StorageSample> history = ReadHistory(path);
                     DateTime today = DateTime.Today;
-                    long yesterday = 0, dayBefore = 0;
-                    // 首次升级时没有历史快照：用现有备份/日报的文件日期回填昨天与前天，
-                    // 这样用户第一次打开也能看到日增量，而不是先等一天。
-                    if (!history.ContainsKey(today.AddDays(-1)) && EstimateAt(dataDirectory, today, out yesterday))
-                        history[today.AddDays(-1)] = yesterday;
-                    if (!history.ContainsKey(today.AddDays(-2)) && EstimateAt(dataDirectory, today.AddDays(-1), out dayBefore))
-                        history[today.AddDays(-2)] = dayBefore;
-                    history[today] = usage.DataBytes;
-                    if (history.TryGetValue(today.AddDays(-1), out yesterday))
+
+                    StorageSample current = new StorageSample();
+                    current.Date = today;
+                    current.HasSplit = true;
+                    current.Core = usage.CoreBytes;
+                    current.Report = usage.ReportBytes;
+                    current.Backup = usage.BackupBytes;
+                    current.Theme = usage.ThemeBytes;
+                    history[today] = current;
+
+                    // 日增量只在相邻两天都有分项快照时才直接可比：旧格式行是旧口径（不含迁移
+                    // 现场与主题包），改用按文件日期回填的估算值，硬减会凭空多出几十 MB。
+                    StorageSample previous, older;
+                    long estimated;
+                    bool hasPrevious = history.TryGetValue(today.AddDays(-1), out previous);
+                    bool hasOlder = history.TryGetValue(today.AddDays(-2), out older);
+
+                    long yesterdayValue = -1, dayBeforeValue = -1;
+                    if (hasPrevious && previous.HasSplit) yesterdayValue = previous.Data;
+                    else if (EstimateAt(dataDirectory, today, out estimated)) yesterdayValue = estimated;
+                    if (hasOlder && older.HasSplit) dayBeforeValue = older.Data;
+                    else if (EstimateAt(dataDirectory, today.AddDays(-1), out estimated)) dayBeforeValue = estimated;
+
+                    if (yesterdayValue >= 0)
                     {
                         usage.HasTodayGrowth = true;
-                        usage.TodayGrowthBytes = usage.DataBytes - yesterday;
+                        usage.TodayGrowthBytes = current.Data - yesterdayValue;
                     }
-                    if (history.TryGetValue(today.AddDays(-2), out dayBefore) && history.TryGetValue(today.AddDays(-1), out yesterday))
+                    if (yesterdayValue >= 0 && dayBeforeValue >= 0)
                     {
                         usage.HasYesterdayGrowth = true;
-                        usage.YesterdayGrowthBytes = yesterday - dayBefore;
+                        usage.YesterdayGrowthBytes = yesterdayValue - dayBeforeValue;
                     }
+
                     DateTime oldest = today.AddDays(-89);
                     StringBuilder text = new StringBuilder();
-                    foreach (KeyValuePair<DateTime, long> pair in history)
-                        if (pair.Key >= oldest)
-                            text.Append(pair.Key.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
-                                .Append('|').Append(pair.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)).AppendLine();
+                    usage.History.Clear();
+                    foreach (KeyValuePair<DateTime, StorageSample> pair in history)
+                    {
+                        if (pair.Key < oldest) continue;
+                        StorageSample sample = pair.Value;
+                        if (sample.HasSplit) usage.History.Add(sample);
+                        text.Append(sample.Date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+                        if (sample.HasSplit)
+                            text.Append('|').Append(sample.Core.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                                .Append('|').Append(sample.Report.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                                .Append('|').Append(sample.Backup.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                                .Append('|').Append(sample.Theme.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        else
+                            text.Append('|').Append(sample.LegacyTotal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        text.AppendLine();
+                    }
+                    if (!Store.CanPersist) return;   // 测试/预览进程不写用户的存储历史
                     Directory.CreateDirectory(dataDirectory);
                     File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
                 }
                 catch (Exception) { }
             }
+        }
+
+        /// <summary>新格式 date|core|report|backup|theme,旧格式 date|total 只留总量。</summary>
+        private static SortedDictionary<DateTime, StorageSample> ReadHistory(string path)
+        {
+            SortedDictionary<DateTime, StorageSample> history = new SortedDictionary<DateTime, StorageSample>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return history;
+            foreach (string line in File.ReadAllLines(path))
+            {
+                string[] parts = line.Split('|');
+                if (parts.Length < 2) continue;
+                DateTime date;
+                if (!DateTime.TryParseExact(parts[0], "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out date)) continue;
+                long core, report, backup, theme;
+                if (parts.Length >= 5
+                    && TryLong(parts[1], out core) && TryLong(parts[2], out report)
+                    && TryLong(parts[3], out backup) && TryLong(parts[4], out theme)
+                    && core >= 0 && report >= 0 && backup >= 0 && theme >= 0)
+                {
+                    StorageSample sample = new StorageSample();
+                    sample.Date = date.Date;
+                    sample.HasSplit = true;
+                    sample.Core = core;
+                    sample.Report = report;
+                    sample.Backup = backup;
+                    sample.Theme = theme;
+                    history[date.Date] = sample;
+                    continue;
+                }
+                long total;
+                if (TryLong(parts[1], out total) && total >= 0)
+                    history[date.Date] = StorageSample.Legacy(date.Date, total);
+            }
+            return history;
+        }
+
+        private static bool TryLong(string text, out long value)
+        {
+            return long.TryParse(text, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
         public static long FileBytes(string path)
@@ -149,8 +243,39 @@ namespace KeyMouseStats
             return total;
         }
 
+        /// <summary>只统计截止日之前写过的文件,用于回填历史快照。</summary>
+        private static long FolderBytesBefore(string path, DateTime cutoff)
+        {
+            long total = 0;
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return 0;
+                foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    try { if (File.GetLastWriteTime(file).Date < cutoff) total += FileBytes(file); }
+                    catch (Exception) { }
+                }
+            }
+            catch (Exception) { }
+            return total;
+        }
+
+        private static long BookkeepingBytes(string dataDirectory)
+        {
+            if (string.IsNullOrEmpty(dataDirectory)) return 0;
+            long total = 0;
+            foreach (string name in BookkeepingFiles)
+                total += FileBytes(Path.Combine(dataDirectory, name));
+            return total;
+        }
+
         /// <summary>年目录下的月度数据文件；只认 yyyy 目录和 yyyy-MM.txt。</summary>
         private static long MonthlyBytes(string dataDirectory)
+        {
+            return MonthlyBytes(dataDirectory, DateTime.MaxValue);
+        }
+
+        private static long MonthlyBytes(string dataDirectory, DateTime cutoff)
         {
             long total = 0;
             try
@@ -164,9 +289,11 @@ namespace KeyMouseStats
                     foreach (string file in Directory.GetFiles(yearDir, "*.txt"))
                     {
                         DateTime month;
-                        if (DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file) + "-01", "yyyy-MM-dd",
+                        if (!DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file) + "-01", "yyyy-MM-dd",
                             System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out month))
-                            total += FileBytes(file);
+                            continue;
+                        if (File.GetLastWriteTime(file).Date >= cutoff) continue;
+                        total += FileBytes(file);
                     }
                 }
             }
@@ -175,8 +302,9 @@ namespace KeyMouseStats
         }
 
         /// <summary>
-        /// 没有历史快照时的回填估算：程序本体取当前值，核心统计取截止日前最后一
-        /// 份 stats 备份，历史备份/日报按文件日期累加。只用于首日展示，之后以真实快照为准。
+        /// 没有历史快照时的回填估算：核心统计取截止日前最后一份 stats 备份，历史备份、
+        /// 月文件、迁移现场、主题包与日报按文件日期累加。各项必须和 DataBytes 同口径，
+        /// 否则升级后第一天的「今日增量」会凭空多出几 MB。只用于首日展示，之后以真实快照为准。
         /// </summary>
         private static bool EstimateAt(string dataDirectory, DateTime cutoff, out long total)
         {
@@ -189,7 +317,7 @@ namespace KeyMouseStats
                 string backupDir = Path.Combine(dataDirectory, "backup");
                 if (Directory.Exists(backupDir))
                 {
-                    foreach (string file in Directory.EnumerateFiles(backupDir, "*", SearchOption.TopDirectoryOnly))
+                    foreach (string file in Directory.EnumerateFiles(backupDir, "*", SearchOption.AllDirectories))
                     {
                         DateTime date = BackupDate(file);
                         if (date >= cutoff) continue;
@@ -200,15 +328,13 @@ namespace KeyMouseStats
                     }
                 }
                 if (!hasBackup) return false;
-                long reports = 0;
-                string reportDir = Path.Combine(dataDirectory, "日报");
-                if (Directory.Exists(reportDir))
-                    foreach (string file in Directory.EnumerateFiles(reportDir, "*", SearchOption.TopDirectoryOnly))
-                    {
-                        try { if (File.GetLastWriteTime(file).Date < cutoff) reports += FileBytes(file); }
-                        catch (Exception) { }
-                    }
-                total = core + backups + reports;
+                // stats.txt 与 stats.txt.bak 是一对镜像,都用最近一份备份的大小近似。
+                total = core * 2
+                    + backups
+                    + MonthlyBytes(dataDirectory, cutoff)
+                    + FolderBytesBefore(Path.Combine(dataDirectory, "backup_v2"), cutoff)
+                    + FolderBytesBefore(Path.Combine(dataDirectory, "themes"), cutoff)
+                    + FolderBytesBefore(Path.Combine(dataDirectory, "日报"), cutoff);
                 return true;
             }
             catch (Exception) { return false; }
@@ -250,7 +376,8 @@ namespace KeyMouseStats
         }
 
         /// <summary>占比文案;低于 0.1% 时明确写 &lt; 0.1%,不硬凑成 0.0%。</summary>
-        public static string PercentText(long part, long total)        {
+        public static string PercentText(long part, long total)
+        {
             if (part <= 0 || total <= 0) return "0%";
             double percent = part * 100.0 / total;
             if (percent < 0.05) return "< 0.1%";

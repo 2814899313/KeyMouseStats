@@ -182,5 +182,108 @@ namespace KeyMouseStats
             if (row == null || row.ActiveSeconds < 1) return 0;
             return (row.Keys + row.Clicks) * 60.0 / row.ActiveSeconds;
         }
+
+        /// <summary>应用 × 时段矩阵的一行:某个进程在 24 小时里的前台停留秒数。</summary>
+        internal sealed class HourRow
+        {
+            public string Path = "";
+            public string Name = "";
+            public readonly double[] Seconds = new double[24];
+            public double Total;
+            /// <summary>最集中的连续 3 小时窗口起点(0..21)与该窗口占本行总时长的比例。</summary>
+            public int FocusFrom;
+            public double FocusShare;
+            /// <summary>当日应用数超过 128 时落入的汇总桶。</summary>
+            public bool Other;
+        }
+
+        internal sealed class HourMatrix
+        {
+            public readonly List<HourRow> Rows = new List<HourRow>();
+            /// <summary>每小时全部前台观测秒数(所有应用合计,含未归因)。</summary>
+            public readonly double[] Observed = new double[24];
+            public double TotalObserved;
+            public double Attributed;
+            /// <summary>有交叉观测的天数;0 表示这个范围完全没有时段维度。</summary>
+            public int Days;
+            /// <summary>有观测的应用数(含没进 Rows 的)。</summary>
+            public int Apps;
+            /// <summary>Rows 之外的应用合计秒数。</summary>
+            public double RestSeconds;
+            public int FocusFrom;
+            public double FocusShare;
+        }
+
+        /// <summary>
+        /// 应用 × 时段:把区间内每天的 Cross.AppHours(前台停留秒数)按进程累加,取前 top 个。
+        /// 没有交叉观测的日子整日跳过 —— 拿旧数据当 0 参与平均会把曲线压平。
+        /// </summary>
+        public static HourMatrix BuildHourMatrix(IEnumerable<DayRecord> days, int top)
+        {
+            HourMatrix matrix = new HourMatrix();
+            if (days == null) return matrix;
+            Dictionary<string, double[]> byPath = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+            foreach (DayRecord day in days)
+            {
+                if (day == null || day.Cross == null) continue;
+                double observed = 0;
+                for (int h = 0; h < 24; h++) observed += day.Cross.ObservedHours[h];
+                if (observed <= 0) continue;
+                matrix.Days++;
+                for (int h = 0; h < 24; h++) matrix.Observed[h] += day.Cross.ObservedHours[h];
+                foreach (KeyValuePair<string, double[]> app in day.Cross.AppHours)
+                {
+                    if (string.IsNullOrEmpty(app.Key) || app.Value == null) continue;
+                    double[] hours;
+                    if (!byPath.TryGetValue(app.Key, out hours)) { hours = new double[24]; byPath[app.Key] = hours; }
+                    for (int h = 0; h < 24 && h < app.Value.Length; h++) hours[h] += app.Value[h];
+                }
+            }
+            for (int h = 0; h < 24; h++) matrix.TotalObserved += matrix.Observed[h];
+            List<HourRow> all = new List<HourRow>();
+            foreach (KeyValuePair<string, double[]> pair in byPath)
+            {
+                HourRow row = new HourRow();
+                row.Path = pair.Key;
+                row.Other = string.Equals(pair.Key, CrossTelemetry.Other, StringComparison.OrdinalIgnoreCase);
+                row.Name = row.Other ? "其他应用汇总" : AppActivity.FriendlyName(pair.Key);
+                for (int h = 0; h < 24; h++) { row.Seconds[h] = pair.Value[h]; row.Total += pair.Value[h]; }
+                if (row.Total <= 0) continue;
+                FocusWindow(row.Seconds, row.Total, out row.FocusFrom, out row.FocusShare);
+                matrix.Attributed += row.Total;
+                all.Add(row);
+            }
+            all.Sort(delegate(HourRow a, HourRow b)
+            {
+                int order = b.Total.CompareTo(a.Total);
+                return order != 0 ? order : string.CompareOrdinal(a.Path, b.Path);
+            });
+            matrix.Apps = all.Count;
+            int keep = Math.Max(0, Math.Min(top, all.Count));
+            for (int i = 0; i < keep; i++) matrix.Rows.Add(all[i]);
+            for (int i = keep; i < all.Count; i++) matrix.RestSeconds += all[i].Total;
+            FocusWindow(matrix.Observed, matrix.TotalObserved, out matrix.FocusFrom, out matrix.FocusShare);
+            return matrix;
+        }
+
+        /// <summary>最集中的连续 3 小时窗口;total 为 0 时返回 0 起点与 0 占比。</summary>
+        private static void FocusWindow(double[] hours, double total, out int from, out double share)
+        {
+            from = 0;
+            share = 0;
+            if (hours == null || total <= 0) return;
+            double best = -1;
+            for (int start = 0; start + 3 <= 24; start++)
+            {
+                double sum = hours[start] + hours[start + 1] + hours[start + 2];
+                // 合计相同时优先起点有数据的那一窗,免得报出「08–11 时」这种把空白算进来的窗口。
+                if (sum > best || (sum == best && hours[start] > 0 && hours[from] <= 0))
+                {
+                    best = sum;
+                    from = start;
+                }
+            }
+            share = best > 0 ? best / total : 0;
+        }
     }
 }

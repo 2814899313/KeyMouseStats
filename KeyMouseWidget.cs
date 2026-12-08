@@ -3865,7 +3865,7 @@ namespace KeyMouseStats
         }
 
         /// <summary>
-        /// 存储页:本程序共占用 + 四块明细 + 外部字符日志。只读,不改任何数据。
+        /// 存储页:本程序共占用 + 五块明细 + 近 90 天占用曲线 + 外部字符日志。只读,不改任何数据。
         /// 测量由 RefreshStorageAsync 在后台周期完成;这里只消费缓存。
         /// </summary>
         private void PaintStorage(Graphics g)
@@ -3881,31 +3881,29 @@ namespace KeyMouseStats
             using (SolidBrush muted = new SolidBrush(theme.Muted))
                 g.DrawString("本程序共占用", _fLabel, muted, 16 * s, 42 * s);
             using (SolidBrush text = new SolidBrush(theme.Text))
-                g.DrawString(StorageUsage.FormatSize(total), _fValue, text, 16 * s, 55 * s);
+                g.DrawString(StorageUsage.FormatSize(total), _fValue, text, 16 * s, 54 * s);
             using (StringFormat far = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Near })
             {
                 string todayText = usage.HasTodayGrowth ? "今日 " + StorageUsage.FormatDelta(usage.TodayGrowthBytes) : "今日 —";
                 string yesterdayText = usage.HasYesterdayGrowth ? "昨日 " + StorageUsage.FormatDelta(usage.YesterdayGrowthBytes) : "昨日 —";
-                Color todayColor = !usage.HasTodayGrowth ? theme.Muted : usage.TodayGrowthBytes > 0 ? theme.Green : theme.Muted;
-                Color yesterdayColor = !usage.HasYesterdayGrowth ? theme.Muted : usage.YesterdayGrowthBytes > 0 ? theme.Green : theme.Muted;
-                using (SolidBrush todayBrush = new SolidBrush(todayColor))
-                    g.DrawString(todayText, _fLabel, todayBrush, new RectangleF(104 * s, 55 * s, ClientSize.Width - 120 * s, 13 * s), far);
-                using (SolidBrush yesterdayBrush = new SolidBrush(yesterdayColor))
-                    g.DrawString(yesterdayText, _fLabel, yesterdayBrush, new RectangleF(104 * s, 68 * s, ClientSize.Width - 120 * s, 13 * s), far);
+                using (SolidBrush todayBrush = new SolidBrush(GrowthColor(theme, usage.HasTodayGrowth, usage.TodayGrowthBytes)))
+                    g.DrawString(todayText, _fLabel, todayBrush, new RectangleF(104 * s, 54 * s, ClientSize.Width - 120 * s, 13 * s), far);
+                using (SolidBrush yesterdayBrush = new SolidBrush(GrowthColor(theme, usage.HasYesterdayGrowth, usage.YesterdayGrowthBytes)))
+                    g.DrawString(yesterdayText, _fLabel, yesterdayBrush, new RectangleF(104 * s, 67 * s, ClientSize.Width - 120 * s, 13 * s), far);
             }
 
-            string[] names = { "程序本体", "历史备份", "核心统计", "日报归档" };
-            long[] values = { usage.ProgramBytes, usage.BackupBytes, usage.CoreBytes, usage.ReportBytes };
-            Color[] colors = { theme.Accent, theme.Orange, theme.Green, theme.Purple };
+            string[] names = { "程序本体", "历史备份", "核心统计", "日报归档", "主题图标" };
+            long[] values = { usage.ProgramBytes, usage.BackupBytes, usage.CoreBytes, usage.ReportBytes, usage.ThemeBytes };
+            Color[] colors = { theme.Accent, theme.Orange, theme.Green, theme.Purple, theme.Cyan };
 
             // 堆叠条:按占比铺色,裁剪到圆角轨道内。
-            RectangleF bar = new RectangleF(16 * s, 88 * s, ClientSize.Width - 32 * s, 10 * s);
+            RectangleF bar = new RectangleF(16 * s, 80 * s, ClientSize.Width - 32 * s, 8 * s);
             using (GraphicsPath track = RoundedPath(new Rectangle((int)bar.X, (int)bar.Y, (int)bar.Width, (int)bar.Height), (int)Math.Round(4 * s)))
             {
                 using (SolidBrush bg = new SolidBrush(Color.FromArgb(46, theme.Line))) g.FillPath(bg, track);
                 if (total > 0)
                 {
-                    int[] order = { 0, 1, 2, 3 };
+                    int[] order = { 0, 1, 2, 3, 4 };
                     Array.Sort(order, delegate(int a, int b) { return values[b].CompareTo(values[a]); });
                     GraphicsState state = g.Save();
                     g.SetClip(track);
@@ -3926,9 +3924,9 @@ namespace KeyMouseStats
             }
 
             // 明细按大小降序排列,右侧浮百分比。
-            float rowY = 106 * s;
-            float rowStep = 17 * s;
-            int[] rows = { 0, 1, 2, 3 };
+            float rowY = 94 * s;
+            float rowStep = 14 * s;
+            int[] rows = { 0, 1, 2, 3, 4 };
             Array.Sort(rows, delegate(int a, int b) { return values[b].CompareTo(values[a]); });
             using (StringFormat far = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Near })
             {
@@ -3949,14 +3947,119 @@ namespace KeyMouseStats
                 }
             }
 
-            using (Pen line = new Pen(Color.FromArgb(70, theme.Line))) g.DrawLine(line, 16 * s, 172 * s, right, 172 * s);
+            PaintStorageTrend(g, usage, new RectangleF(16 * s, 175 * s, ClientSize.Width - 32 * s, 24 * s), theme);
+
             string footnote = usage.CharacterExists
                 ? "* 字符日志 " + StorageUsage.FormatSizePrecise(usage.CharacterBytes) + " 外部只读，未计入"
                 : "* 字符日志未启用 · 外部只读";
             using (Font foot = new Font("Microsoft YaHei UI", 9f * s, GraphicsUnit.Pixel))
             using (SolidBrush muted = new SolidBrush(theme.Muted))
             using (StringFormat trim = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(footnote, foot, muted, new RectangleF(16 * s, 176 * s, ClientSize.Width - 32 * s, 14 * s), trim);
+                g.DrawString(footnote, foot, muted, new RectangleF(16 * s, 201 * s, ClientSize.Width - 32 * s, 12 * s), trim);
+        }
+
+        /// <summary>占用变化的配色：增长用绿、下降用正文色、没有可比快照或零变化用弱化色。</summary>
+        private static Color GrowthColor(ArtTheme theme, bool has, long delta)
+        {
+            if (!has || delta == 0) return theme.Muted;
+            return delta > 0 ? theme.Green : theme.Text;
+        }
+
+        /// <summary>
+        /// 近 90 天占用曲线,全部画在同一个总量刻度上。弱化线是当日原始值,备份轮转会把它
+        /// 拉出锯齿;亮线是 7 日滑动平均,代表真实趋势;彩色分层只在有分项快照的日子填充
+        /// (底=业务数据,中=主题包,顶=历史备份),旧格式只记总量的日子只留原始线。
+        /// </summary>
+        private void PaintStorageTrend(Graphics g, StorageUsage usage, RectangleF band, ArtTheme theme)
+        {
+            using (Pen baseline = new Pen(Color.FromArgb(45, theme.Line)))
+                g.DrawLine(baseline, band.Left, band.Bottom, band.Right, band.Bottom);
+
+            List<StorageSample> history = usage.History;
+            int count = history == null ? 0 : history.Count;
+            if (count >= 2)
+            {
+                long peak = 1;
+                foreach (StorageSample sample in history) peak = Math.Max(peak, sample.Data);
+                float step = band.Width / (count - 1);
+
+                using (SolidBrush contentFill = new SolidBrush(Color.FromArgb(130, theme.Green)))
+                using (SolidBrush themeFill = new SolidBrush(Color.FromArgb(105, theme.Cyan)))
+                using (SolidBrush backupFill = new SolidBrush(Color.FromArgb(105, theme.Orange)))
+                {
+                    List<PointF> floor = new List<PointF>();
+                    List<PointF> contentTop = new List<PointF>();
+                    List<PointF> themeTop = new List<PointF>();
+                    List<PointF> totalTop = new List<PointF>();
+                    for (int i = 0; i <= count; i++)
+                    {
+                        if (i < count && history[i].HasSplit)
+                        {
+                            StorageSample sample = history[i];
+                            float x = band.Left + step * i;
+                            floor.Add(new PointF(x, band.Bottom));
+                            contentTop.Add(new PointF(x, BandY(band, sample.Core + sample.Report, peak)));
+                            themeTop.Add(new PointF(x, BandY(band, sample.Core + sample.Report + sample.Theme, peak)));
+                            totalTop.Add(new PointF(x, BandY(band, sample.Data, peak)));
+                            continue;
+                        }
+                        if (floor.Count > 1)
+                        {
+                            FillBand(g, contentFill, floor, contentTop);
+                            FillBand(g, themeFill, contentTop, themeTop);
+                            FillBand(g, backupFill, themeTop, totalTop);
+                        }
+                        floor.Clear();
+                        contentTop.Clear();
+                        themeTop.Clear();
+                        totalTop.Clear();
+                    }
+                }
+
+                using (Pen rawPen = new Pen(Color.FromArgb(160, theme.Muted), 1f))
+                using (Pen trendPen = new Pen(theme.Text, 1.4f))
+                {
+                    PointF rawPrevious = PointF.Empty, trendPrevious = PointF.Empty;
+                    for (int i = 0; i < count; i++)
+                    {
+                        PointF raw = new PointF(band.Left + step * i, BandY(band, history[i].Data, peak));
+                        PointF trend = new PointF(band.Left + step * i, BandY(band, MovingAverage(history, i), peak));
+                        if (i > 0)
+                        {
+                            g.DrawLine(rawPen, rawPrevious, raw);
+                            g.DrawLine(trendPen, trendPrevious, trend);
+                        }
+                        rawPrevious = raw;
+                        trendPrevious = trend;
+                    }
+                }
+            }
+
+            string caption = count < 2 ? "曲线积累中" : "近 " + count + " 天 · 亮线为 7 日均值";
+            using (Font label = new Font("Microsoft YaHei UI", 9f * _s, GraphicsUnit.Pixel))
+            using (SolidBrush muted = new SolidBrush(theme.Muted))
+                g.DrawString(caption, label, muted, band.Left, band.Top - 11f * _s);
+        }
+
+        private static float BandY(RectangleF band, long value, long peak)
+        {
+            return band.Bottom - (float)(band.Height * value / peak);
+        }
+
+        private static long MovingAverage(List<StorageSample> history, int index)
+        {
+            int from = Math.Max(0, index - 6);
+            long sum = 0;
+            for (int i = from; i <= index; i++) sum += history[i].Data;
+            return sum / (index - from + 1);
+        }
+
+        private static void FillBand(Graphics g, Brush brush, List<PointF> lower, List<PointF> upper)
+        {
+            PointF[] area = new PointF[lower.Count + upper.Count];
+            lower.CopyTo(area);
+            for (int i = 0; i < upper.Count; i++) area[lower.Count + i] = upper[upper.Count - 1 - i];
+            g.FillPolygon(brush, area);
         }
 
         /// <summary>目标达成、连续使用与每日摘要的提示。三者都默认关闭。</summary>

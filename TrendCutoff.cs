@@ -30,8 +30,9 @@ namespace KeyMouseStats
         }
 
         /// <summary>
-        /// metric:0 击键 / 1 点击 / 2 滚轮 / 3 鼠标路程。只有击键与点击有逐小时数据;
-        /// 滚轮与路程没有小时维度,不能做同期环比,返回不可用并由页面显示「累计中」。
+        /// metric:0 击键 / 1 点击 / 2 滚轮 / 3 鼠标路程 / 4 击键+点击(输入合计)。
+        /// 只有击键与点击有逐小时数据;滚轮与路程没有小时维度,不能做同期环比,
+        /// 返回不可用并由页面显示「累计中」。
         /// </summary>
         public static Comparison Compare(DayRecord today, DayRecord yesterday, int metric, DateTime now)
         {
@@ -40,7 +41,7 @@ namespace KeyMouseStats
             comparison.Hours = Math.Max(0, Math.Min(24, now.Hour));
             DateTime day = today != null && today.Date != DateTime.MinValue ? today.Date : now.Date;
             comparison.Cutoff = day.AddHours(comparison.Hours);
-            if (metric != 0 && metric != 1)
+            if (metric != 0 && metric != 1 && metric != 4)
             {
                 comparison.Note = "该指标没有逐小时数据";
                 return comparison;
@@ -50,8 +51,8 @@ namespace KeyMouseStats
                 comparison.Note = "今天还没有完整小时";
                 return comparison;
             }
-            long[] current = today == null ? null : (metric == 0 ? today.HourKeys : today.HourClicks);
-            long[] previous = yesterday == null ? null : (metric == 0 ? yesterday.HourKeys : yesterday.HourClicks);
+            long[] current = today == null ? null : HourBuckets(today, metric);
+            long[] previous = yesterday == null ? null : HourBuckets(yesterday, metric);
             for (int i = 0; i < comparison.Hours && i < 24; i++)
             {
                 if (current != null && i < current.Length) comparison.Today += current[i];
@@ -70,6 +71,18 @@ namespace KeyMouseStats
             comparison.Available = true;
             comparison.Percent = (comparison.Today - comparison.Yesterday) * 100.0 / comparison.Yesterday;
             return comparison;
+        }
+
+        private static long[] HourBuckets(DayRecord day, int metric)
+        {
+            if (metric == 0) return day.HourKeys;
+            if (metric == 1) return day.HourClicks;
+            long[] keys = day.HourKeys, clicks = day.HourClicks;
+            if (keys == null && clicks == null) return null;
+            long[] sum = new long[24];
+            if (keys != null) for (int i = 0; i < 24 && i < keys.Length; i++) sum[i] += keys[i];
+            if (clicks != null) for (int i = 0; i < 24 && i < clicks.Length; i++) sum[i] += clicks[i];
+            return sum;
         }
 
         /// <summary>指标卡上的值:百分比 / 今日尚无输入 / 新增 / 累计中 / --。</summary>

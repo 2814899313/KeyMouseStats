@@ -660,6 +660,7 @@ namespace KeyMouseStats
         private RectangleF _maxRect;
         private Font _fTitle, _fTab, _fH2, _fBody, _fSmall, _fAxis, _fNum, _fNum2, _fChip, _fKey, _fKeySmall, _fKeyTiny;
         private Font _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill;
+        private Font _fHeroNum, _fTileNum;
         // 时间洞察专用字体：不改变全局 _fH2/_fNum2，避免波及其他页面。
         private Font _fInsightMetric, _fInsightMetricCompact, _fInsightUnit, _fInsightHeading, _fInsightBody, _fInsightSmall, _fInsightTime, _fInsightAxis;
         private System.Windows.Forms.Timer _timer;
@@ -1571,7 +1572,7 @@ namespace KeyMouseStats
         private void RebuildFonts()
         {
             Font[] previous = new Font[] { _fTitle, _fTab, _fH2, _fBody, _fSmall, _fAxis, _fNum, _fNum2, _fChip, _fKey, _fKeySmall, _fKeyTiny,
-                _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill,
+                _fHero, _fDevice, _fHealthLabel, _fHealthCount, _fHealthPill, _fHeroNum, _fTileNum,
                 _fInsightMetric, _fInsightMetricCompact, _fInsightUnit, _fInsightHeading, _fInsightBody, _fInsightSmall,
                 _fInsightTime, _fInsightAxis };
             _fTitle = new Font("Microsoft YaHei UI", 25f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1591,6 +1592,8 @@ namespace KeyMouseStats
             _fHealthLabel = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular, GraphicsUnit.Pixel);
             _fHealthCount = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
             _fHealthPill = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fHeroNum = new Font("Segoe UI", 44f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fTileNum = new Font("Segoe UI", 17f, FontStyle.Bold, GraphicsUnit.Pixel);
             _fInsightMetric = new Font("Segoe UI", 28f, FontStyle.Bold, GraphicsUnit.Pixel);
             _fInsightMetricCompact = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel);
             _fInsightUnit = new Font("Microsoft YaHei UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -2356,7 +2359,8 @@ namespace KeyMouseStats
             if (_tab == TabId.Keys && id == 75) { KeyboardMenu(); return; }
             if (_tab == TabId.Keys && id >= 72 && id <= 74) { _keyView = id - 72; _hover = -1; return; }
             if (_tab == TabId.Keys && (id == 78 || id == 79)) { _keyMetric = id - 78; return; }
-            if (id < 70) { ApplyAppChip(id); return; }
+            // 80 是应用页「时段分布」视图胶囊,编号特意放在 70 以上以免和旧应用胶囊撞号,所以要单独放行。
+            if (id < 70 || id == 80) { ApplyAppChip(id); return; }
             if (id >= 100) { _trendMetric = id - 100; return; }        // 100..103
             // 换区间会换掉点数与日期,旧悬停索引必须清掉,否则会指到另一天。
             if (id >= TrendRangeChipBase && id <= TrendRangeChipBase + 5) { _trendRange = id - TrendRangeChipBase; _hover = -1; return; }
@@ -4065,25 +4069,11 @@ namespace KeyMouseStats
         private void PaintOverview(Graphics g)
         {
             DayRecord today = Store.Today;
-            string[] labels = { "今日击键", "今日点击", "今日滚轮", "鼠标路程(估算)", "有效使用时长", "连续使用段", "击键速率 / 分", "操作速率 APM" };
-            string[] vals = {
-                Analysis.FmtCount(Motion.Roll("ov-keys", today.Keys, 160)),
-                Analysis.FmtCount(Motion.Roll("ov-clicks", today.Clicks, 160)),
-                Analysis.FmtCount(Motion.Roll("ov-wheel", today.Wheel, 160)),
-                Analysis.FmtDistance(Motion.Roll("ov-meters", today.MoveMeters, 160)),
-                ActivityMonitor.FormatDuration(today.ActiveSeconds),
-                today.Sessions.Count + " 段",
-                Motion.Roll("ov-rate", LiveRate.KeysPerMin, 160).ToString("N0", CultureInfo.InvariantCulture),
-                Motion.Roll("ov-apm", LiveRate.Apm, 160).ToString("N0", CultureInfo.InvariantCulture) };
-            Color[] cols = { Cblue, Cgreen, Corange, Cpurple, Cgreen, Cblue, Ccyan, Cred };
-            int[] haloSymbols = GujianArt.Active?GujianArt.MetricSymbols:OriArt.Active?OriArt.MetricSymbols:EuroTruckArt.Active?EuroTruckArt.MetricSymbols:WuxiaArt.Active?WuxiaArt.MetricSymbols:BalatroArt.Active?new[]{0,1,2,3,4,5,6,7}:new[]{3,6,7,8,9,10,1,11};
-
-            float gap = 16, tileW = (Cw - 3 * gap) / 4f;
-            string keysBaseline=OverviewBaseline(true),activeBaseline=OverviewBaseline(false);
-            _activityRect = new RectangleF(Cx, Cy + 104, tileW, 88);
-            _sessionsRect = new RectangleF(Cx + tileW + gap, Cy + 104, tileW, 88);
             _overviewTiles.Clear();
-            // 全新安装、零数据:两行数字卡让位给冷启动引导。
+            _activityRect = RectangleF.Empty;
+            _sessionsRect = RectangleF.Empty;
+
+            // 全新安装、零数据:顶部区块让位给冷启动引导。
             // 下方的分布卡照常绘制 —— chip 305/303/304/306 等仍然登记,Tab 顺序与既有回归用例不变。
             if (SampleData.IsFreshNow())
             {
@@ -4091,31 +4081,11 @@ namespace KeyMouseStats
             }
             else
             {
-            for (int i = 0; i < 8; i++)
-            {
-                int col = i % 4, row = i / 4;
-                float x = Cx + col * (tileW + gap);
-                float y = Cy + row * (88 + 16);
-                _overviewTiles.Add(new RectangleF(x, y, tileW, 88));   // 1.8.0:点击下钻用
-                if(i==7)
-                {
-                    PaintCardBase(g,x,y,tileW,88);
-                    AppText(g,"操作速率 APM",_fBody,Csub,new RectangleF(x+18,y+13,tileW-36,20),false);
-                    AppText(g,vals[i],_fNum2,Ctext,new RectangleF(x+18,y+35,68,28),false);
-                    LiveRate.PaintTrend(g,new RectangleF(x+85,y+37,tileW-103,27),Ccyan);
-                    AppText(g,"最近 5 分钟 · 60秒滚动值",_fAxis,Csub,new RectangleF(x+18,y+67,tileW-28,18),false);
-                }
-                else
-                {
-                    string extra = i == 0 ? keysBaseline
-                        : i == 4 ? activeBaseline
-                        : i == 2 ? OverviewWheelDetail(today) : null;
-                    PaintTile(g, x, y, tileW, 88, labels[i], vals[i], cols[i], haloSymbols[i], extra);
-                }
-            }
+                PaintOverviewHero(g, today);
+                PaintOverviewSlimRow(g, today);
             }
 
-            float cardY = Cy + 2 * 88 + 16 + 16;   // 306
+            float cardY = Cy + 208f;          // 306,与旧版两张卡的落点逐像素一致
             float cardH = 234f + ElasticH;   // 基准 234,窗口变高时向下拉伸
 
             // 左卡:按键分布。绘制顺序 = Tab 顺序:
@@ -4138,7 +4108,7 @@ namespace KeyMouseStats
             }
             else
             {
-                PaintDistributionPeriodChips(g, Cx, cardY);
+                PaintDistributionPeriodChips(g, Cx, cardY, cardH);
                 if (_overviewKeyboard) PaintKeyboardDistribution(g, Cx, cardY, cardH);
                 else PaintInputDistribution(g, Cx, cardY, ovLeft, cardH);
             }
@@ -4152,8 +4122,222 @@ namespace KeyMouseStats
             PaintCard(g, Cx + ovLeft + ovGap, cardY, Cw - ovLeft - ovGap, cardH, topTitle);
             PaintTopKeysMini(g, Cx + ovLeft + ovGap + 20, cardY + 40, Cw - ovLeft - ovGap - 40, topCardBody, topRows);
 
-            // 底部洞察
-            PaintInsights(g, Cx, cardY + cardH + 14, Cw, 24);
+            // 底部洞察:基准窗口下正好 42px,给三张卡;窗口被压矮时退回单行摘要。
+            float insightY = cardY + cardH + 8f;
+            PaintOverviewInsights(g, insightY, PageBottom - insightY);
+        }
+
+        /// <summary>
+        /// 总览顶部的主角卡:今日输入(击键 + 点击 + 滚轮)一个大数 + 24 小时走势。
+        /// 旧版八张等权数字卡谁都不突出,眼睛没有落点;这里把「今天动了多少」抬成唯一的主角,
+        /// 其余七项降级到下面一行小卡。占位仍是 Cy..Cy+208,下方两张卡的落点不变。
+        /// 走势与环比只覆盖击键 + 点击 —— 滚轮没有逐小时桶,画进去只能靠编。
+        /// </summary>
+        private void PaintOverviewHero(Graphics g, DayRecord today)
+        {
+            const float h = 124f, leftW = 340f;
+            float x = Cx, y = Cy, w = Cw;
+            PaintCardBase(g, x, y, w, h);
+            _overviewTiles.Add(new RectangleF(x, y, w, h));   // 1.8.0:点击下钻用,序号 0 = 输入
+
+            AppText(g, "今日输入", _fBody, Csub, new RectangleF(x + 22, y + 12, 70, 18), false);
+            AppText(g, "击键 + 点击 + 滚轮", _fAxis, Color.FromArgb(150, Csub),
+                new RectangleF(x + 82, y + 14, 160, 16), false);
+            long total = today.Keys + today.Clicks + today.Wheel;
+            AppText(g, Analysis.FmtCount(Motion.Roll("ov-input", total, 160)), _fHeroNum, Ctext,
+                new RectangleF(x + 20, y + 30, leftW - 40, 54), false);
+            PaintOverviewKpiBadge(g, x + leftW - 50, y + 13, Cblue, OverviewKpiSymbol());
+
+            // 环比只用 TrendCutoff:今天还没过完,拿半天比整天会砸出 -95% 这种假暴跌。
+            TrendCutoff.Comparison compare = TrendCutoff.Compare(today,
+                Analysis.GetDay(DateTime.Today.AddDays(-1)), 4, DateTime.Now);
+            string delta = TrendCutoff.DeltaText(compare);
+            Color ink = Csub;
+            if (compare != null && compare.Available && !compare.NoInputToday)
+            {
+                double percent = compare.Percent.HasValue ? compare.Percent.Value : 0;
+                double shown = Math.Round(percent, MidpointRounding.AwayFromZero);
+                if (shown != 0)
+                {
+                    ink = percent < 0 ? Cred : Cgreen;
+                    delta = (percent < 0 ? "▼ " : "▲ ") + delta;
+                }
+            }
+            using (SolidBrush b = new SolidBrush(ink)) g.DrawString(delta, _fBody, b, x + 22, y + 94);
+            float deltaW = g.MeasureString(delta, _fBody).Width;
+            string note = TrendCutoff.NoteText(compare);
+            if (compare != null && compare.Available) note += " · 不含滚轮";
+            AppText(g, note, _fAxis, Csub,
+                new RectangleF(x + 30 + deltaW, y + 95, Math.Max(20f, leftW - 40 - deltaW), 16), false);
+
+            float rx = x + leftW, rw = w - leftW;
+            using (Pen pen = new Pen(Color.FromArgb(34, Ctext))) g.DrawLine(pen, rx, y + 16, rx, y + h - 16);
+            AppText(g, "24 小时走势 · 击键 + 点击", _fSmall, Csub, new RectangleF(rx + 20, y + 11, 240, 16), false);
+
+            long[] hour = new long[24];
+            for (int i = 0; i < 24; i++)
+                hour[i] = (today.HourKeys != null && i < today.HourKeys.Length ? today.HourKeys[i] : 0)
+                        + (today.HourClicks != null && i < today.HourClicks.Length ? today.HourClicks[i] : 0);
+            int points = Math.Max(2, Math.Min(24, DateTime.Now.Hour + 1));
+            int peak = 0;
+            for (int i = 1; i < points; i++) if (hour[i] > hour[peak]) peak = i;
+            if (hour[peak] > 0)
+                AppText(g, "峰值 " + peak.ToString("00", CultureInfo.InvariantCulture) + ":00 · "
+                    + Analysis.FmtCount(hour[peak]) + " 次", _fAxis, Csub,
+                    new RectangleF(rx + rw - 20 - 220, y + 11, 220, 16), true);
+
+            RectangleF plot = new RectangleF(rx + 20, y + 32, rw - 40, 70);
+            PaintHourSpark(g, plot, hour, points, Cblue, peak);
+            int[] ticks = { 0, 6, 12, 18, 23 };
+            for (int i = 0; i < ticks.Length; i++)
+            {
+                string tick = ticks[i].ToString(CultureInfo.InvariantCulture);
+                SizeF size = g.MeasureString(tick, _fAxis);
+                float tx = plot.Left + plot.Width * ticks[i] / 23f - size.Width / 2f;
+                tx = Math.Max(plot.Left, Math.Min(plot.Right - size.Width, tx));
+                using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(tick, _fAxis, b, tx, plot.Bottom + 4);
+            }
+        }
+
+        /// <summary>
+        /// 美术主题的 KPI 徽标。旧版八张数字卡各挂一枚,现在只留给主角卡 ——
+        /// 下面那行小卡只有 64px 高,塞不下 30px 的徽标,硬放会把标签挤成省略号。
+        /// </summary>
+        private static int OverviewKpiSymbol()
+        {
+            return GujianArt.Active ? GujianArt.MetricSymbols[0] : OriArt.Active ? OriArt.MetricSymbols[0]
+                : EuroTruckArt.Active ? EuroTruckArt.MetricSymbols[0] : WuxiaArt.Active ? WuxiaArt.MetricSymbols[0]
+                : BalatroArt.Active ? 0 : 3;
+        }
+
+        private void PaintOverviewKpiBadge(Graphics g, float x, float y, Color c, int symbol)
+        {
+            using (GraphicsPath p = RoundedRect(x, y, 30, 30, 10))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(24, c))) g.FillPath(b, p);
+            RectangleF box = new RectangleF(x - 3f, y - 4f, 37, 37);
+            if (!IconPack.Draw(g, IconPack.SlotKpi, symbol, box, c, Ctext))
+            {
+                if (ThemeArt.Dark) ThemeArt.Symbol(g, symbol, box);
+                else
+                {
+                    using (Pen p = new Pen(c, 2))
+                    {
+                        g.DrawLine(p, x + 8, y + 20, x + 8, y + 14);
+                        g.DrawLine(p, x + 15, y + 20, x + 15, y + 9);
+                        g.DrawLine(p, x + 22, y + 20, x + 22, y + 5);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 主角卡下面的一行七张小卡。序号接在主角卡之后(_overviewTiles[1..7]),
+        /// OpenOverviewDetail 的 3 / 5 / 7 三个特例仍然落在路程 / 连续段 / APM 上。
+        /// </summary>
+        private void PaintOverviewSlimRow(Graphics g, DayRecord today)
+        {
+            const float gap = 8f, h = 64f;
+            float y = Cy + 134f;
+            float tileW = (Cw - 6f * gap) / 7f;
+            string[] labels = { "今日点击", "今日滚轮", "鼠标路程(估算)", "有效使用时长", "连续使用段", "击键速率 / 分", "操作速率 APM" };
+            string[] vals = {
+                Analysis.FmtCount(Motion.Roll("ov-clicks", today.Clicks, 160)),
+                Analysis.FmtCount(Motion.Roll("ov-wheel", today.Wheel, 160)),
+                Analysis.FmtDistance(Motion.Roll("ov-meters", today.MoveMeters, 160)),
+                ActivityMonitor.FormatDuration(today.ActiveSeconds),
+                today.Sessions.Count + " 段",
+                Motion.Roll("ov-rate", LiveRate.KeysPerMin, 160).ToString("N0", CultureInfo.InvariantCulture),
+                Motion.Roll("ov-apm", LiveRate.Apm, 160).ToString("N0", CultureInfo.InvariantCulture) };
+            Color[] cols = { Cgreen, Corange, Cpurple, Cgreen, Cblue, Ccyan, Cred };
+            int points = Math.Max(2, Math.Min(24, DateTime.Now.Hour + 1));
+            for (int i = 0; i < labels.Length; i++)
+            {
+                float x = Cx + i * (tileW + gap);
+                RectangleF tile = new RectangleF(x, y, tileW, h);
+                _overviewTiles.Add(tile);
+                if (i == 3) _activityRect = tile;
+                if (i == 4) _sessionsRect = tile;
+                PaintCardBase(g, x, y, tileW, h);
+                AppText(g, labels[i], _fAxis, Csub, new RectangleF(x + 12, y + 7, tileW - 20, 16), false);
+                // 小卡只有 112px 宽:「未设置 DPI」「12 时 30 分」这类长值在 17px 下会被截成省略号,降一档字号。
+                Font valueFont = g.MeasureString(vals[i], _fTileNum).Width > tileW - 20f ? _fH2 : _fTileNum;
+                AppText(g, vals[i], valueFont, Ctext, new RectangleF(x + 12, y + 24, tileW - 20, 22), false);
+
+                // 只有击键 / 点击有逐小时桶,滚轮与路程没有时间维度 —— 画一条虚线底边表示「无趋势」,
+                // 不凭空造一条曲线出来。滚轮有横向分量时,那一格改写成一行小字。
+                RectangleF trend = new RectangleF(x + 12, y + 46, tileW - 24, 13);
+                string wheelDetail = i == 1 ? OverviewWheelDetail(today) : null;
+                if (i == 0) PaintHourSpark(g, trend, today.HourClicks ?? new long[24], points, cols[i], -1);
+                else if (i == 3) PaintSessionStrip(g, trend, today);
+                else if (i == 6) LiveRate.PaintTrend(g, trend, Ccyan);
+                else if (wheelDetail != null) AppText(g, wheelDetail, _fAxis, Csub, trend, false);
+                else PaintDashedBaseline(g, trend, cols[i]);
+            }
+        }
+
+        /// <summary>小时级面积趋势。只画到当前小时为止 —— 未来的钟点还没有数据,画成 0 会像「突然停手」。</summary>
+        private static void PaintHourSpark(Graphics g, RectangleF rect, long[] buckets, int points, Color color, int peakIndex)
+        {
+            if (rect.Width <= 4f || rect.Height <= 4f || buckets == null || points < 2) return;
+            float max = 1f;
+            for (int i = 0; i < points && i < buckets.Length; i++) if (buckets[i] > max) max = buckets[i];
+            float inner = rect.Height - 5f;
+            PointF[] line = new PointF[points];
+            for (int i = 0; i < points; i++)
+                line[i] = new PointF(rect.Left + rect.Width * i / 23f,
+                    rect.Bottom - 2f - inner * buckets[i] / max);
+            PointF[] area = new PointF[points + 2];
+            area[0] = new PointF(line[0].X, rect.Bottom);
+            Array.Copy(line, 0, area, 1, points);
+            area[points + 1] = new PointF(line[points - 1].X, rect.Bottom);
+            // 底边贯穿整条 24 小时轴:线只画到当前小时,右边的空白是「今天还没到」,不是「没有数据」。
+            using (Pen axis = new Pen(Color.FromArgb(30, color)))
+                g.DrawLine(axis, rect.Left, rect.Bottom, rect.Right, rect.Bottom);
+            using (LinearGradientBrush b = new LinearGradientBrush(rect,
+                Color.FromArgb(72, color), Color.FromArgb(0, color), 90f))
+                g.FillPolygon(b, area);
+            using (Pen pen = new Pen(color, 1.6f) { LineJoin = LineJoin.Round })
+                g.DrawLines(pen, line);
+            int dot = peakIndex >= 0 && peakIndex < points ? peakIndex : points - 1;
+            using (SolidBrush b = new SolidBrush(color))
+                g.FillEllipse(b, line[dot].X - 3f, line[dot].Y - 3f, 6f, 6f);
+        }
+
+        /// <summary>把今天的会话摊成 24 格:每格按落在该小时内的秒数着色,一眼看出「什么时候在用」。</summary>
+        private static void PaintSessionStrip(Graphics g, RectangleF rect, DayRecord day)
+        {
+            if (rect.Width <= 4f || rect.Height <= 2f) return;
+            double[] seconds = new double[24];
+            if (day != null && day.Sessions != null)
+            {
+                foreach (ActiveSession session in day.Sessions)
+                {
+                    if (session == null || session.End <= session.Start) continue;
+                    for (int hour = 0; hour < 24; hour++)
+                    {
+                        DateTime from = day.Date.AddHours(hour), to = from.AddHours(1);
+                        DateTime a = session.Start > from ? session.Start : from;
+                        DateTime b = session.End < to ? session.End : to;
+                        if (b > a) seconds[hour] += (b - a).TotalSeconds;
+                    }
+                }
+            }
+            double max = 1;
+            for (int i = 0; i < 24; i++) if (seconds[i] > max) max = seconds[i];
+            float cell = rect.Width / 24f;
+            for (int i = 0; i < 24; i++)
+            {
+                int alpha = seconds[i] <= 0 ? 18 : (int)(48 + 170 * seconds[i] / max);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, Cgreen)))
+                    g.FillRectangle(b, rect.Left + i * cell, rect.Top, Math.Max(1f, cell - 1f), rect.Height);
+            }
+        }
+
+        private static void PaintDashedBaseline(Graphics g, RectangleF rect, Color color)
+        {
+            if (rect.Width <= 4f) return;
+            using (Pen pen = new Pen(Color.FromArgb(80, color), 1.5f) { DashPattern = new float[] { 3f, 3f } })
+                g.DrawLine(pen, rect.Left, rect.Bottom - 2f, rect.Right, rect.Bottom - 2f);
         }
 
         /// <summary>分布卡右上角的 Top N 下拉。只在键盘模式出现(鼠标模式没有 Top-N 概念)。</summary>
@@ -4172,12 +4356,18 @@ namespace KeyMouseStats
         }
 
         /// <summary>今日 / 近7天 / 近30天 / 本周 / 本月 / 全部。鼠标与键盘两种模式共用同一个时间维度。</summary>
-        private void PaintDistributionPeriodChips(Graphics g, float x, float y)
+        private void PaintDistributionPeriodChips(Graphics g, float x, float y, float cardH)
         {
-            float chipH = 28f, gap = 3f, step = chipH + gap;
-            for (int i = 0; i < StatsTimeRangeResolver.PrimaryOrder.Length; i++)
+            const float chipH = 28f;
+            int count = StatsTimeRangeResolver.PrimaryOrder.Length;
+            // 胶囊列与环共用一个垂直中心:卡片一高,列就跟着呼吸并居中,
+            // 不会像旧版那样固定 31px 步进、卡片一长就半截断在中间。
+            RectangleF ring = DistributionRingRect(x, y, cardH);
+            float step = Math.Max(31f, Math.Min(46f, (ring.Height - chipH) / (count - 1)));
+            float top = ring.Y + ring.Height / 2f - (step * (count - 1) + chipH) / 2f;
+            for (int i = 0; i < count; i++)
             {
-                _distributionPeriods[i] = new RectangleF(x + 6, y + 43 + i * step, 58, chipH);
+                _distributionPeriods[i] = new RectangleF(x + 6, top + i * step, 58, chipH);
                 PaintToggleChipFont(g, _distributionPeriods[i], StatsTimeRangeResolver.Label(StatsTimeRangeResolver.PrimaryOrder[i]),
                     _distributionPeriod == i, DistributionPeriodChipId + i, _fSmall);
             }
@@ -4241,48 +4431,6 @@ namespace KeyMouseStats
         {
             float top = y + Math.Min(76f, Math.Max(24f, cardH - 26f));
             return new RectangleF(x + 24f, top, Math.Max(40f, w - 48f), 20f);
-        }
-
-        private static string OverviewBaseline(bool keys)
-        {
-            List<double> values=PersonalStats.History(DateTime.Today.AddDays(-1),30,delegate(DayRecord day){return keys?day.Keys:day.ActiveSeconds;});
-            if(values.Count<7)return null;
-            double p50=PersonalStats.Quantile(values,.5),p90=PersonalStats.Quantile(values,.9);
-            if(keys)return "P50 "+Analysis.FmtCount((long)p50)+" · P90 "+Analysis.FmtCount((long)p90);
-            return "P50 "+OverviewDuration(p50)+" · P90 "+OverviewDuration(p90);
-        }
-        private static string OverviewDuration(double seconds)
-        {
-            int total=(int)Math.Round(Math.Max(0,seconds));int hours=total/3600,minutes=(total%3600)/60;
-            return hours>0?hours+"时"+minutes.ToString("00")+"分":minutes+"分";
-        }
-        private void PaintTile(Graphics g, float x, float y, float w, float h, string label, string value, Color c, int haloSymbol = 1, string extra = null)
-        {
-            PaintCardBase(g, x, y, w, h);
-            using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(label, _fBody, b, x + 18, y + 13);
-            Font valueFont = g.MeasureString(value, _fNum).Width > w - 32 ? _fNum2 : _fNum;
-            // 有副标(P50 / P90)时降一档字号:29 px 的数字底边会压到副标题上。
-            if (!string.IsNullOrEmpty(extra) && ReferenceEquals(valueFont, _fNum)) valueFont = _fNum2;
-            // 有副标(例如「较上期 +12%」)时数字要上提一点,否则 29 px 的字会压到副标上。
-            float valueTop = string.IsNullOrEmpty(extra) ? y + 36 : y + 34;
-            using (SolidBrush b = new SolidBrush(Ctext)) g.DrawString(value, valueFont, b, x + 16, valueTop);
-            if (!string.IsNullOrEmpty(extra))
-                using (SolidBrush b = new SolidBrush(Csub)) g.DrawString(extra, _fAxis, b, x + 18, y + h - 20);
-            using (GraphicsPath p = RoundedRect(x + w - 48, y + 18, 30, 30, 10))
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(24, c))) g.FillPath(b, p);
-            if (!IconPack.Draw(g, IconPack.SlotKpi, haloSymbol, new RectangleF(x + w - 51, y + 14, 37, 37), c, Ctext))
-            {
-                if(ThemeArt.Dark){ThemeArt.Symbol(g,haloSymbol,new RectangleF(x+w-51,y+14,37,37));}
-                else
-                {
-                    using (Pen p = new Pen(c, 2))
-                    {
-                        g.DrawLine(p, x + w - 40, y + 38, x + w - 40, y + 32);
-                        g.DrawLine(p, x + w - 33, y + 38, x + w - 33, y + 27);
-                        g.DrawLine(p, x + w - 26, y + 38, x + w - 26, y + 23);
-                    }
-                }
-            }
         }
 
         private void PaintCardBase(Graphics g, float x, float y, float w, float h)
@@ -4368,9 +4516,10 @@ namespace KeyMouseStats
             PaintDonut(g, ring.X + ring.Width / 2f, ring.Y + ring.Height / 2f, ring.Width / 2f, stroke,
                 new long[] { clicks, wheel, keys }, InputSliceNames);
             // 图例与键盘模式同一列起点(环右沿 + 20),两种模式的版式才对得上。
+            // y 传的是环心:图例整块绕环心居中,卡片变高时不会顶在上面、底下空一片。
             float gap = 42f + Math.Min(20f, Math.Max(0f, ring.Height - 176f) * 0.16f);
             float legendX = ring.Right + 20f;
-            PaintInputLegend(g, legendX, y + 42f + Math.Max(0f, ring.Height - 176f) * 0.5f, gap,
+            PaintInputLegend(g, legendX, ring.Y + ring.Height / 2f, gap,
                 x + cardW - 10f - (legendX + 17f), clicks, wheel, keys, left, right, middle, extra);
         }
 
@@ -4688,10 +4837,11 @@ namespace KeyMouseStats
             int visible = 0;
             for (int i = 0; i < values.Length; i++) if (values[i] > 0) visible++;
             int rows = Math.Max(1, (visible + 1) / 2);
-            float rowGap = 28f + Math.Min(24f, Math.Max(0f, ring.Height - 176f) * 0.19f);
+            // 行距跟着环高走,整块绕环心居中 —— 旧版从环顶 +17 起排,卡片一高图例就顶在上面。
+            float rowGap = Math.Max(28f, Math.Min(64f, (ring.Height - 24f) / Math.Max(1, rows - 1)));
             float columnGap = 60f + Math.Min(22f, Math.Max(0f, ring.Height - 176f) * 0.17f);
             float legendX = ring.Right + 20f;
-            float legendY = ring.Y + 17f;
+            float legendY = cy - ((rows - 1) * rowGap + 24f) / 2f;
             int slot = 0;
             for (int i = 0; i < values.Length; i++)
             {
@@ -4713,6 +4863,7 @@ namespace KeyMouseStats
         /// <summary>
         /// 输入构成图例。数值必须与 PaintDonut 同源(同一时间段),否则环和图例会各说各话。
         /// 「点击」多挂一行四键细分 —— 环上只留三档,左/右/中/侧的明细从这里读。
+        /// y 是环心而不是顶边:整块先量高再绕环心居中。
         /// </summary>
         private void PaintInputLegend(Graphics g, float x, float y, float gap, float width,
             long clicks, long wheel, long keys, long left, long right, long middle, long extra)
@@ -4734,7 +4885,8 @@ namespace KeyMouseStats
                               "中 " + Analysis.FmtCount(middle) + " · 侧 " + Analysis.FmtCount(extra) };
             }
 
-            float rowY = y;
+            float blockH = 2f * gap + 40f + (detailLines != null ? 16f * detailLines.Length : 0f);
+            float rowY = y - blockH / 2f;
             for (int i = 0; i < vals.Length; i++)
             {
                 // 输入图例只参与悬停高亮,不登记进 _chips —— 点它没有下钻动作,
@@ -4815,50 +4967,92 @@ namespace KeyMouseStats
             }
         }
 
-        private void PaintInsights(Graphics g, float x, float y, float w, float h)
+        private sealed class InsightItem
         {
-            List<string> ins = BuildInsights();
-            string text = string.Join("      ·      ", ins.ToArray());
-            PaintCardBase(g, x, y, w, h + 6);
-            using (SolidBrush b = new SolidBrush(Csub))
-                g.DrawString("洞察  " + text, _fBody, b, x + 16, y + 4);
+            public string Title;
+            public string Value;
+            public Color Color;
         }
 
-        private List<string> BuildInsights()
+        /// <summary>
+        /// 底部洞察。基准窗口下有 42px,画三张卡;窗口被压矮到放不下时退回单行摘要,
+        /// 再矮就整行不画 —— 宁可少一行,也不让卡片压过页脚分割线。
+        /// </summary>
+        private void PaintOverviewInsights(Graphics g, float y, float h)
         {
-            List<string> res = new List<string>();
+            if (h < 40f)
+            {
+                if (h >= 24f) PaintInsights(g, Cx, y, Cw, Math.Max(18f, h - 6f));
+                return;
+            }
+            List<InsightItem> items = BuildInsightItems();
+            const float gap = 10f;
+            float w = (Cw - 2f * gap) / 3f;
+            for (int i = 0; i < items.Count && i < 3; i++)
+            {
+                float x = Cx + i * (w + gap);
+                PaintCardBase(g, x, y, w, h);
+                float chip = 28f, chipY = y + (h - chip) / 2f;
+                using (GraphicsPath p = RoundedRect(x + 12, chipY, chip, chip, 9))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(38, items[i].Color))) g.FillPath(b, p);
+                using (SolidBrush b = new SolidBrush(items[i].Color))
+                    g.FillEllipse(b, x + 12 + chip / 2f - 4f, chipY + chip / 2f - 4f, 8f, 8f);
+                AppText(g, items[i].Title, _fAxis, Csub, new RectangleF(x + 50, y + 5, w - 62, 16), false);
+                AppText(g, items[i].Value, _fH2, Ctext, new RectangleF(x + 50, y + 21, w - 62, 18), false);
+            }
+        }
+
+        private void PaintInsights(Graphics g, float x, float y, float w, float h)
+        {
+            List<InsightItem> items = BuildInsightItems();
+            string[] parts = new string[items.Count];
+            for (int i = 0; i < items.Count; i++) parts[i] = items[i].Title + " " + items[i].Value;
+            PaintCardBase(g, x, y, w, h + 6);
+            AppText(g, "洞察  " + string.Join("      ·      ", parts), _fBody, Csub,
+                new RectangleF(x + 16, y + 3, w - 32, h), false);
+        }
+
+        private List<InsightItem> BuildInsightItems()
+        {
+            List<InsightItem> items = new List<InsightItem>();
             DayRecord[] history = Store.SnapshotHistory();
 
             List<KeyValuePair<string, long>> rank = Analysis.KeyRanking(history);
-            if (rank.Count > 0)
-            {
-                long total = Analysis.KeyTotal(history);
-                double pct = total > 0 ? 100.0 * rank[0].Value / total : 0;
-                res.Add(string.Format("最常用按键 {0}({1:0.#}%)", rank[0].Key, pct));
-            }
+            long total = Analysis.KeyTotal(history);
+            InsightItem top = new InsightItem { Title = "最常用按键", Color = Cpurple };
+            top.Value = rank.Count > 0
+                ? rank[0].Key + " · " + (total > 0 ? 100.0 * rank[0].Value / total : 0)
+                    .ToString("0.#", CultureInfo.InvariantCulture) + "%"
+                : "暂无记录";
+            items.Add(top);
 
             long[] hour = new long[24];
             long[] hk = Analysis.SumHourKeys(history);
             long[] hc = Analysis.SumHourClicks(history);
             for (int i = 0; i < 24; i++) hour[i] = hk[i] + hc[i];
-            int peak = 0, active = 0;
+            int peak = 0;
             long peakV = 0;
             for (int i = 0; i < 24; i++)
             {
                 if (hour[i] > peakV) { peakV = hour[i]; peak = i; }
-                if (hour[i] > 0) active++;
             }
-            if (peakV > 0)
-                res.Add(string.Format("高峰时段 {0:00}:00–{1:00}:00", peak, (peak + 1) % 24));
+            InsightItem peakItem = new InsightItem { Title = "高峰时段", Color = Corange };
+            peakItem.Value = peakV > 0
+                ? peak.ToString("00", CultureInfo.InvariantCulture) + ":00–"
+                  + ((peak + 1) % 24).ToString("00", CultureInfo.InvariantCulture) + ":00 · "
+                  + Analysis.FmtCount(peakV) + " 次"
+                : "暂无记录";
+            items.Add(peakItem);
 
             long days = 0;
             foreach (DayRecord r in history) if (!r.IsEmpty) days++;
-            if (days > 1)
-                res.Add(string.Format("日均击键 {0}", Analysis.FmtCount((long)(Store.Total.Keys / (double)days))));
-            else
-                res.Add("已记录 " + days + " 天");
+            InsightItem average = new InsightItem { Title = days > 1 ? "日均击键" : "已记录", Color = Cblue };
+            average.Value = days > 1
+                ? Analysis.FmtCount((long)(Store.Total.Keys / (double)days))
+                : days + " 天";
+            items.Add(average);
 
-            return res;
+            return items;
         }
 
         // ---------------------------------------------------------------- 标签页:趋势

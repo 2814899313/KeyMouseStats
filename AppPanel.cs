@@ -85,7 +85,7 @@ namespace KeyMouseStats
             if (id == 64) return;   // 报告页已退役;应用详情由行内抽屉承接
             if (id == 69) { _appDetail = null; return; }
             if (id == 65) { _appKeyGroups = !_appKeyGroups; _appPage = 0; return; }
-            if (id >= 66 && id <= 68) { _appView = id - 66; _appPage = 0; _comparePicked.Clear(); _appDetail = null; return; }
+            if (id == 66 || id == 67 || id == 68 || id == 80) { _appView = id == 80 ? 3 : id - 66; _appPage = 0; _comparePicked.Clear(); _appDetail = null; return; }
             if (id == 40) _appPage = Math.Max(0, _appPage - 1);
             else if (id == 41) _appPage = Math.Min(_appPageCount - 1, _appPage + 1);
             else if (id == 50 || id == 51) { _appsByWindow = id == 51; if (id == 50) _onlyUnclassified = false; _appPage = 0; _appDetail = null; }
@@ -333,16 +333,17 @@ namespace KeyMouseStats
             PaintCardBase(g, Cx, cardTop, Cw, cardH);
             if (_appDetail != null) { PaintAppDetail(g); return; }
             AppText(g, _appsByWindow ? "窗口标题 / 应用" : "应用 / 进程路径", _fH2, Ctext, new RectangleF(Cx + 18, 242, 260, 24), false);
-            string[] views = { "次数", "APM 效率", "时长占比" };
-            int[] viewIds = { 66, 67, 68 };
+            string[] views = { "次数", "APM 效率", "时长占比", "时段分布" };
+            int[] viewIds = { 66, 67, 68, 80 };
             for (int i = 0; i < views.Length; i++)
-                AppChip(g, viewIds[i], Cx + 286 + i * 86, 238, 80, views[i], _appView == i);
+                AppChip(g, viewIds[i], Cx + 286 + i * 82, 238, 76, views[i], _appView == i);
             if (_appView == 0)
-                AppChip(g, 65, Cx + 552, 238, 88, "键位构成", _appKeyGroups);
+                AppChip(g, 65, Cx + 286 + views.Length * 82, 238, 88, "键位构成", _appKeyGroups);
             AppChip(g, 63, Cx + Cw - 106, 238, 106, "待标注 " + pending, _onlyUnclassified);
 
             if (_appView == 1) { PaintAppsApm(g, rows); return; }
             if (_appView == 2) { PaintAppsShare(g, rows); return; }
+            if (_appView == 3) { PaintAppsHours(g); return; }
             PaintAppsTable(g, rows, keyGroups);
         }
 
@@ -868,6 +869,175 @@ namespace KeyMouseStats
             return new Color[] { Cblue, Cpurple, Corange, Cgreen, Ccyan, Cred, Csub };
         }
 
+        /// <summary>最集中窗口的显示文本:14–17 时。</summary>
+        private static string HourWindowText(int from)
+        {
+            return from.ToString("00", CultureInfo.InvariantCulture) + "–"
+                + (from + 3).ToString("00", CultureInfo.InvariantCulture) + " 时";
+        }
+
+        /// <summary>
+        /// 应用 × 时段:前 N 个应用 × 24 小时的前台停留矩阵。
+        /// 每格按「该应用占该小时全部前台停留的比例」着色 —— 一列加起来是 100%,
+        /// 所以一眼能看出「这个时段是谁的」。口径是停留秒数,不是击键。
+        /// </summary>
+        private void PaintAppsHours(Graphics g)
+        {
+            float cardTop, cardH, cardBottom;
+            AppCardFrame(out cardTop, out cardH, out cardBottom);
+            const float headerH = 113f, footerH = 38f;        // 235→348 表头;548→586 页脚
+            float bodyH = cardH - headerH - footerH;          // 基准 200
+            AppFlow.HourMatrix matrix = AppFlow.BuildHourMatrix(AppRangeDays(), 12);
+            float left = Cx + 18, right = Cx + Cw - 18;
+            float cellsX = left + 184, cellsRight = right - 250;
+            float cellW = (cellsRight - cellsX) / 24f;
+            float bodyTop = cardTop + headerH;                // 348
+            float footTop = cardBottom - footerH;             // 基准 548
+            PointF mouse = MouseContent();
+
+            string summary = matrix.Days == 0 ? "当前范围没有前台时段观测"
+                : "已记录前台活跃 " + ActivityMonitor.FormatDuration(matrix.TotalObserved)
+                  + " · 覆盖 " + matrix.Days.ToString(CultureInfo.InvariantCulture) + " 天"
+                  + " · 最集中 " + HourWindowText(matrix.FocusFrom) + "（占 "
+                  + (matrix.FocusShare * 100).ToString("0", CultureInfo.InvariantCulture) + "%）"
+                  + " · 每格 = 该应用占该小时前台停留的比例";
+            AppText(g, summary, _fSmall, Csub, new RectangleF(left, 274, right - left, 20), false);
+
+            using (SolidBrush label = new SolidBrush(Csub))
+                for (int h = 0; h <= 24; h += 6)
+                    g.DrawString(h.ToString("00") + ":00", _fAxis, label, cellsX + h * cellW - 4, 296);
+            AppText(g, "时长", _fSmall, Csub, new RectangleF(cellsRight + 12, 296, 86, 18), true);
+            AppText(g, "占比", _fSmall, Csub, new RectangleF(cellsRight + 106, 296, 56, 18), true);
+            AppText(g, "最集中", _fSmall, Csub, new RectangleF(cellsRight + 170, 296, 80, 18), true);
+            using (Pen pen = new Pen(Cline)) g.DrawLine(pen, Cx + 16, 318, Cx + Cw - 16, 318);
+
+            // 全部前台活跃:绝对量热条,给下面按列归一的矩阵一个「这个时段本来有多忙」的底。
+            Color cardSurface = ArtTheme.Mix(Ccard2, Ccard, (bodyTop + bodyH / 2f - cardTop) / cardH);
+            Color low = ArtTheme.Mix(cardSurface, Ctext, 18.0 / 255);
+            double peak = 0;
+            for (int h = 0; h < 24; h++) peak = Math.Max(peak, matrix.Observed[h]);
+            AppText(g, "全部前台活跃", _fSmall, Ctext, new RectangleF(left, 322, 176, 18), false);
+            for (int h = 0; h < 24; h++)
+            {
+                RectangleF cell = new RectangleF(cellsX + h * cellW, 322, Math.Max(1, cellW - 2), 18);
+                using (SolidBrush fill = new SolidBrush(peak > 0 && matrix.Observed[h] > 0
+                    ? ArtTheme.Mix(low, Cblue, (float)Math.Sqrt(matrix.Observed[h] / peak))
+                    : Color.FromArgb(14, Ctext)))
+                    g.FillRectangle(fill, cell);
+            }
+
+            string reason = "每格 = 该应用在这个小时的前台停留 ÷ 该小时全部前台停留；颜色越深占比越高。口径是停留秒数，不是击键。";
+            float rowPitch = LayoutFrame.Clamp(28f * bodyH / 200f, 28f, 40f);
+            int visible = LayoutFrame.CalcVisibleRows(cardH, headerH, footerH, rowPitch, rowPitch, matrix.Rows.Count);
+            if (visible < 1) visible = 1;
+            float rowHeight = LayoutFrame.CalcRowHeight(cardH, headerH, footerH, rowPitch, rowPitch, visible);
+            float rowShift = (rowHeight - 28f) * 0.5f;
+            for (int i = 0; i < visible && i < matrix.Rows.Count; i++)
+            {
+                AppFlow.HourRow row = matrix.Rows[i];
+                float y = bodyTop + i * rowHeight;
+                RectangleF rowRect = new RectangleF(Cx + 8, y, Cw - 16, rowHeight);
+                if (i % 2 == 0)
+                    using (SolidBrush brush = new SolidBrush(Color.FromArgb(12, Ctext)))
+                        g.FillRectangle(brush, rowRect);
+                Bitmap icon = row.Other ? null : AppIcon(row.Path);
+                if (icon != null) g.DrawImage(icon, left, y + rowShift + 4, 16, 16);
+                else
+                    using (SolidBrush dot = new SolidBrush(Color.FromArgb(40, Cblue)))
+                        g.FillEllipse(dot, left, y + rowShift + 6, 12, 12);
+                AppText(g, row.Name, _fBody, Ctext, new RectangleF(left + 24, y + rowShift + 2, 156, 20), false);
+
+                float cellH = Math.Min(18f, rowHeight - 10f);
+                float cellY = y + (rowHeight - cellH) / 2f;
+                for (int h = 0; h < 24; h++)
+                {
+                    double share = matrix.Observed[h] > 0 ? row.Seconds[h] / matrix.Observed[h] : 0;
+                    RectangleF cell = new RectangleF(cellsX + h * cellW, cellY, Math.Max(1, cellW - 2), cellH);
+                    using (SolidBrush fill = new SolidBrush(share > 0
+                        ? ArtTheme.Mix(low, Cblue, (float)Math.Sqrt(Math.Min(1, share)))
+                        : Color.FromArgb(14, Ctext)))
+                        g.FillRectangle(fill, cell);
+                }
+
+                double percent = matrix.TotalObserved > 0 ? row.Total * 100.0 / matrix.TotalObserved : 0;
+                AppText(g, ActivityMonitor.FormatDuration(row.Total), _fBody, Csub,
+                    new RectangleF(cellsRight + 12, y + rowShift + 4, 86, 22), true);
+                AppText(g, percent.ToString("0.0", CultureInfo.InvariantCulture) + "%", _fBody, i == 0 ? Cblue : Ctext,
+                    new RectangleF(cellsRight + 106, y + rowShift + 4, 56, 22), true);
+                AppText(g, HourWindowText(row.FocusFrom), _fSmall, Csub,
+                    new RectangleF(cellsRight + 170, y + rowShift + 6, 80, 20), true);
+
+                if (rowRect.Contains(mouse))
+                {
+                    int hour = (int)((mouse.X - cellsX) / cellW);
+                    if (mouse.X >= cellsX && mouse.X <= cellsRight && hour >= 0 && hour < 24)
+                    {
+                        if (row.Seconds[hour] <= 0)
+                            reason = row.Name + " · " + hour.ToString("00") + ":00–" + (hour + 1).ToString("00") + ":00 · 这个小时没有前台停留";
+                        else
+                        {
+                            double share = matrix.Observed[hour] > 0 ? row.Seconds[hour] * 100.0 / matrix.Observed[hour] : 0;
+                            reason = row.Name + " · " + hour.ToString("00") + ":00–" + (hour + 1).ToString("00") + ":00 · 停留 "
+                                + ActivityMonitor.FormatDuration(row.Seconds[hour]) + " · 占该小时 "
+                                + share.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+                        }
+                    }
+                    else
+                        reason = row.Name + "：全天 " + ActivityMonitor.FormatDuration(row.Total)
+                            + " · 占 " + percent.ToString("0.0", CultureInfo.InvariantCulture) + "%"
+                            + " · 最集中 " + HourWindowText(row.FocusFrom) + "（"
+                            + (row.FocusShare * 100).ToString("0", CultureInfo.InvariantCulture) + "%）";
+                }
+            }
+
+            if (matrix.Rows.Count == 0)
+            {
+                float emptyShift = Math.Max(0f, (bodyH - 200f) * 0.5f);
+                AppText(g, "当前范围没有前台时段观测", _fNum2, Ctext,
+                    new RectangleF(Cx + 60, bodyTop + 40f + emptyShift, Cw - 120, 40), false);
+                AppText(g, "应用 × 时段从 1.0.0 起记录；旧数据只有次数与总时长，没有逐小时维度。", _fBody, Csub,
+                    new RectangleF(Cx + 60, bodyTop + 85f + emptyShift, Cw - 120, 30), false);
+            }
+
+            AppText(g, reason, _fSmall, Csub, new RectangleF(left, footTop, right - left, 18), false);
+            string coverage = "已识别 " + matrix.Apps.ToString(CultureInfo.InvariantCulture) + " 个应用"
+                + " · 未归因 " + ActivityMonitor.FormatDuration(Math.Max(0, matrix.TotalObserved - matrix.Attributed))
+                + (matrix.RestSeconds > 0 ? " · 矩阵外 " + ActivityMonitor.FormatDuration(matrix.RestSeconds) + " 未展开" : "")
+                + " · 时段按进程记录，不随「按窗口 / 用途」筛选变化";
+            AppText(g, coverage, _fSmall, Csub, new RectangleF(left, footTop + 18, right - left, 18), false);
+        }
+
+        private void ExportAppsHours()
+        {
+            try
+            {
+                AppFlow.HourMatrix matrix = AppFlow.BuildHourMatrix(AppRangeDays(), 12);
+                StringBuilder csv = new StringBuilder("应用,进程路径");
+                for (int h = 0; h < 24; h++) csv.Append(',').Append(h.ToString("00")).Append("时秒");
+                csv.AppendLine(",合计秒,最集中窗口,窗口占比");
+                foreach (AppFlow.HourRow row in matrix.Rows)
+                {
+                    csv.Append(AppActivity.CsvCell(row.Name)).Append(',').Append(AppActivity.CsvCell(row.Path));
+                    for (int h = 0; h < 24; h++) csv.Append(',').Append(row.Seconds[h].ToString("0.###", CultureInfo.InvariantCulture));
+                    csv.Append(',').Append(row.Total.ToString("0.###", CultureInfo.InvariantCulture))
+                        .Append(',').Append(AppActivity.CsvCell(HourWindowText(row.FocusFrom)))
+                        .Append(',').Append((row.FocusShare * 100).ToString("0.#", CultureInfo.InvariantCulture)).AppendLine();
+                }
+                csv.Append("全部前台观测,");
+                for (int h = 0; h < 24; h++) csv.Append(',').Append(matrix.Observed[h].ToString("0.###", CultureInfo.InvariantCulture));
+                csv.Append(',').Append(matrix.TotalObserved.ToString("0.###", CultureInfo.InvariantCulture))
+                    .Append(',').Append(AppActivity.CsvCell(HourWindowText(matrix.FocusFrom)))
+                    .Append(',').Append((matrix.FocusShare * 100).ToString("0.#", CultureInfo.InvariantCulture)).AppendLine();
+                csv.AppendLine();
+                csv.AppendLine("# 口径,前台停留秒数(不是击键);每格占该小时全部前台停留的比例 = 该应用秒数 ÷ 全部前台观测秒数");
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+                    "应用时段分布_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".csv");
+                File.WriteAllText(path, csv.ToString(), new UTF8Encoding(true));
+                ThemeMessage.Show(this, "已导出应用时段分布：\n" + path, "导出成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+
         /// <summary>使用时长占比:环图 + 右侧图例(图例同时给出时长、占比与 APM)。</summary>
         private void PaintAppsShare(Graphics g, List<AppActivity.Row> rows)
         {
@@ -1102,6 +1272,7 @@ namespace KeyMouseStats
             {
                 if (_appView == 1) { ExportAppsApm(); return; }
                 if (_appView == 2) { ExportAppsShare(); return; }
+                if (_appView == 3) { ExportAppsHours(); return; }
                 string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
                     "应用统计_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".csv");
                 File.WriteAllText(path, AppActivity.Export(AppRangeDays()), new UTF8Encoding(true));

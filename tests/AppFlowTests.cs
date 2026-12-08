@@ -98,6 +98,45 @@ internal static class AppFlowTests
         Check(csv.IndexOf(",80,自动推测") >= 0 || csv.IndexOf(",80,") >= 0, "app CSV writes the computed APM");
         Check(csv.IndexOf("分类来源,分类依据") >= 0, "existing evidence columns stay adjacent");
 
+        // ---- 7. 应用 × 时段:按进程累加逐小时停留,没有交叉观测的日子整日跳过 ----
+        DayRecord crossDay = new DayRecord();
+        crossDay.Date = DateTime.Today;
+        crossDay.Cross.ObservedHours[9] = 600;
+        crossDay.Cross.ObservedHours[10] = 300;
+        double[] editorHours = new double[24];
+        editorHours[9] = 480; editorHours[10] = 60;
+        double[] gameHours = new double[24];
+        gameHours[9] = 120; gameHours[10] = 240;
+        crossDay.Cross.AppHours["code.exe"] = editorHours;
+        crossDay.Cross.AppHours["steam.exe"] = gameHours;
+        DayRecord blankDay = new DayRecord();
+        blankDay.Date = DateTime.Today.AddDays(-1);
+        AppFlow.HourMatrix matrix = AppFlow.BuildHourMatrix(new DayRecord[] { crossDay, blankDay }, 5);
+        Check(matrix.Days == 1, "a day without cross observation is skipped, not counted as zero");
+        Check(matrix.Apps == 2 && matrix.Rows.Count == 2, "every observed app gets a row when top is large enough");
+        Check(matrix.Rows[0].Path == "code.exe" && Math.Abs(matrix.Rows[0].Total - 540) < 1e-9, "rows are sorted by total seconds");
+        Check(Math.Abs(matrix.TotalObserved - 900) < 1e-9 && Math.Abs(matrix.Attributed - 900) < 1e-9,
+            "observed and attributed totals follow the source buckets");
+        Check(matrix.Rows[0].FocusFrom == 9 && Math.Abs(matrix.Rows[0].FocusShare - 1) < 1e-9,
+            "the focus window starts on an hour that has data, not on the empty hour before it");
+        AppFlow.HourMatrix capped = AppFlow.BuildHourMatrix(new DayRecord[] { crossDay }, 1);
+        Check(capped.Rows.Count == 1 && Math.Abs(capped.RestSeconds - 360) < 1e-9,
+            "apps beyond the top stay in the rest total instead of vanishing");
+        AppFlow.HourMatrix empty = AppFlow.BuildHourMatrix(null, 5);
+        Check(empty.Days == 0 && empty.Rows.Count == 0 && empty.TotalObserved == 0, "null input is an empty matrix");
+        AppFlow.HourMatrix unobserved = AppFlow.BuildHourMatrix(new DayRecord[] { blankDay }, 5);
+        Check(unobserved.Days == 0 && unobserved.Rows.Count == 0, "a range without any observation yields no rows, not a crash");
+
+        DayRecord overflowDay = new DayRecord();
+        overflowDay.Date = DateTime.Today;
+        overflowDay.Cross.ObservedHours[20] = 100;
+        double[] otherHours = new double[24];
+        otherHours[20] = 100;
+        overflowDay.Cross.AppHours[KeyMouseStats.CrossTelemetry.Other] = otherHours;
+        AppFlow.HourMatrix overflow = AppFlow.BuildHourMatrix(new DayRecord[] { overflowDay }, 5);
+        Check(overflow.Rows.Count == 1 && overflow.Rows[0].Other && overflow.Rows[0].Name == "其他应用汇总",
+            "the overflow bucket keeps its own name instead of a fake process name");
+
         Console.WriteLine("App APM / time share: " + checks + " checks passed");
     }
 }
