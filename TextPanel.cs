@@ -1284,27 +1284,38 @@ namespace KeyMouseStats
             AppText(g, "仅计拼音上屏", _fAxis, Csub, new RectangleF(rightX, y + 92, leftW, 14), false);
         }
 
-        /// <summary>字符构成:汉字 / 标点 / 字母数字 / 空白 / 其他,各一行。</summary>
+        /// <summary>字符构成:只展示有上屏记录的分类,保留原分类下标供配色与悬停使用。</summary>
         private void PaintTextComposition(Graphics g, float x, float y, float w, float h, RimeSlice slice)
         {
+            float bodyHeight = Math.Max(0f, h - 18f);
+            AppText(g, "仅统计 Rime 上屏文本", _fAxis, Csub,
+                new RectangleF(x, y + h - 12f, w, 12f), false);
+
             long total = slice.CompositionTotal;
             if (total <= 0)
             {
-                AppText(g, "本区间没有上屏记录", _fSmall, Csub, new RectangleF(x, y + h / 2 - 10, w, 20), false);
+                AppText(g, "本区间没有上屏记录", _fSmall, Csub, new RectangleF(x, y + bodyHeight / 2 - 10, w, 20), false);
                 return;
             }
 
             long max = 0;
-            for (int i = 0; i < RimeSlice.CompositionNames.Length; i++)
-                if (slice.Composition[i] > max) max = slice.Composition[i];
-
-            float rowHeight = Math.Min(24f, h / 5f);
+            int visibleCount = 0;
             for (int i = 0; i < RimeSlice.CompositionNames.Length; i++)
             {
-                float ry = y + i * rowHeight;
+                if (slice.Composition[i] <= 0) continue;
+                visibleCount++;
+                if (slice.Composition[i] > max) max = slice.Composition[i];
+            }
+
+            float rowHeight = Math.Min(24f, bodyHeight / visibleCount);
+            int row = 0;
+            for (int i = 0; i < RimeSlice.CompositionNames.Length; i++)
+            {
+                long value = slice.Composition[i];
+                if (value <= 0) continue;
+                float ry = y + row++ * rowHeight;
                 AddTextHit(new RectangleF(x, ry, w, rowHeight), 3, i);
 
-                long value = slice.Composition[i];
                 AppText(g, RimeSlice.CompositionNames[i], _fSmall, Csub, new RectangleF(x, ry, 62, rowHeight), false);
 
                 float barLeft = x + 60, barMax = w - 60 - 108;
@@ -1313,9 +1324,8 @@ namespace KeyMouseStats
                 float barTop = ry + rowHeight / 2 - 4;
                 using (GraphicsPath track = RoundedRect(barLeft, barTop, barMax, 8, 4))
                 using (SolidBrush trackBrush = new SolidBrush(Color.FromArgb(20, Ctext))) g.FillPath(trackBrush, track);
-                if (value > 0)
-                    using (GraphicsPath path = RoundedRect(barLeft, barTop, length, 8, 4))
-                    using (SolidBrush brush = new SolidBrush(CompositionColor(i))) g.FillPath(brush, path);
+                using (GraphicsPath path = RoundedRect(barLeft, barTop, length, 8, 4))
+                using (SolidBrush brush = new SolidBrush(CompositionColor(i))) g.FillPath(brush, path);
 
                 string share = (slice.CompositionShare(i) * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
                 AppText(g, share, _fAxis, Ctext, new RectangleF(x + w - 104, ry, 50, rowHeight), true);
