@@ -29,6 +29,17 @@ namespace KeyMouseStats
         [STAThread]
         private static void Main()
         {
+            string[] arguments = Environment.GetCommandLineArgs();
+            if (Array.IndexOf(arguments, "--battery-probe") >= 0 || Array.IndexOf(arguments, "--battery-list") >= 0)
+            {
+                try
+                {
+                    if (Array.IndexOf(arguments, "--battery-list") >= 0) BatteryProbeWorker.ListChannels();
+                    else BatteryProbeWorker.Run();
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
+                return;
+            }
             AppDomain.CurrentDomain.UnhandledException+=delegate(object sender,UnhandledExceptionEventArgs error)
             { LogFailure("Unhandled",error.ExceptionObject as Exception); };
             try { SetProcessDPIAware(); } catch { }
@@ -2897,6 +2908,7 @@ namespace KeyMouseStats
 
             KeyboardDeviceRegistry.ResolveCompleted = OnKeyboardResolveCompleted;
             MouseDeviceRegistry.ResolveCompleted = OnMouseResolveCompleted;
+            PeripheralBattery.Start();
 
             FocusBreakConfig focusConfig = new FocusBreakConfig();
             focusConfig.AfterMinutes = WellbeingSettings.FocusBreakAfterMinutes;
@@ -3063,6 +3075,7 @@ namespace KeyMouseStats
             }
             if (m.Msg == Native.WM_INPUT_DEVICE_CHANGE)
             {
+                PeripheralBattery.Refresh();
                 IntPtr changed = m.LParam;
                 if (m.WParam.ToInt64() == 2 && changed != IntPtr.Zero)
                 {
@@ -3083,6 +3096,7 @@ namespace KeyMouseStats
                         if (!SampleData.Active)
                             KeyboardDeviceRegistry.HandleRawKey(rawKey.Device, rawKey.VKey,
                                 rawKey.MakeCode, rawKey.Flags, rawKey.Down);
+                        if (rawKey.Down) PeripheralBattery.NoteActivity();
                         NoteRawKeyArrived();
                     }
                 }
@@ -3113,6 +3127,8 @@ namespace KeyMouseStats
                     {
                         if (Store.Day != DateTime.Today) Store.RollDay(DateTime.Today);
                         double meters = MouseDistance.ToMeters(counts, Store.MouseDpi);
+                        MouseDeviceRegistry.HandleMovement((IntPtr)_rawMouse.LastDevice, meters);
+                        PeripheralBattery.NoteActivity();
                         Store.Today.MoveMeters += meters;
                         Store.Total.MoveMeters += meters;
                         MarkDirty();
@@ -3587,6 +3603,7 @@ namespace KeyMouseStats
             if ((flags & 0x0100) != 0) CountClick(5);
             // 磨损按 RawInput 的 hDevice 归到具体鼠标档案;上面的 CountClick 只做全局日统计。
             MouseDeviceRegistry.HandleButtons((IntPtr)_rawMouse.LastDevice, flags, DateTime.Now);
+            if ((flags & 0x0155) != 0) PeripheralBattery.NoteActivity();
             // 垂直与水平各自累计 WHEEL_DELTA 余数,不能把两种方向的 delta 混在一起。
             // Wheel 总数仍保持“垂直 + 水平”的旧口径,不影响现有 UI 与导出。
             if ((flags & 0x0400) != 0) SettleWheel(_wheelVertical, wheelDelta, false);
@@ -4449,7 +4466,7 @@ namespace KeyMouseStats
         private void ResetAllStats(IWin32Window owner)
         {
             DialogResult r = ThemeMessage.Show(owner,
-                "确定要清空全部统计吗？\n今日和历史数据都会归零，历史月明细文件也会删除；建议先导出备份。\n外设健康里程碑不受影响，可在「外设健康」中单独重置。",
+                "确定要清空全部统计吗？\n今日和历史数据都会归零，历史月明细文件也会删除；建议先导出备份。\n外设电量采样与历史不会清除，可在「按键排行 → 外设电量」查看。",
                 "重置全部统计", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return;
             Store.ClearHistory();
@@ -4835,6 +4852,7 @@ namespace KeyMouseStats
         {
             base.OnFormClosing(e);
             if (e.Cancel) return;
+            PeripheralBattery.Stop();
             // 停止生产者并等待专属消息线程卸钩;Run finally 会先发布最后一个 Move。
             if (!_hookThread.Stop(3000)) Program.LogEvent("退出:钩子线程停止超时");
             // 示例页只暂存真实统计引用;退出时先还原,再处理进入预览前已采样的包。

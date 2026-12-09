@@ -513,7 +513,26 @@ namespace KeyMouseStats
             while (File.Exists(target))
                 target = Path.Combine(BackupFolder, stamp + "-" + (suffix++).ToString(CultureInfo.InvariantCulture) + ".txt");
             File.Copy(source, target);
+            string battery = Path.Combine(Store.DataDirectory, "battery");
+            if (Directory.Exists(battery))
+            {
+                string detail = Path.Combine(BackupFolder, Path.GetFileNameWithoutExtension(target) + "-battery");
+                Directory.CreateDirectory(detail);
+                CopyDirectoryContents(battery, detail);
+            }
             return target;
+        }
+
+        private static void CopyDirectoryContents(string source, string target)
+        {
+            foreach (string directory in Directory.GetDirectories(source))
+            {
+                string child = Path.Combine(target, Path.GetFileName(directory));
+                Directory.CreateDirectory(child);
+                CopyDirectoryContents(directory, child);
+            }
+            foreach (string file in Directory.GetFiles(source))
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
         }
 
         /// <summary>按文件名从新到旧列出备份。</summary>
@@ -538,7 +557,13 @@ namespace KeyMouseStats
             int removed = 0;
             for (int i = keep; i < paths.Count; i++)
             {
-                try { File.Delete(paths[i]); removed++; }
+                try
+                {
+                    File.Delete(paths[i]);
+                    string sidecar = Path.Combine(BackupFolder, Path.GetFileNameWithoutExtension(paths[i]) + "-battery");
+                    if (Directory.Exists(sidecar)) Directory.Delete(sidecar, true);
+                    removed++;
+                }
                 catch { }
             }
             return removed;

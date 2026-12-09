@@ -4,8 +4,8 @@
 //  鼠标 RawInput 设备身份与每设备路由:
 //    · 复用键盘的路径归一化 / 注册表友好名查询,不重复阻塞热路径;
 //    · ACPI / 精密触控板 VID 启发式识别内置触控板,其余按外接鼠标;
-//    · hDevice → MouseProfile 固定槽缓存,首次按键后后台解析;
-//    · 只统计 RI_MOUSE_* 的按下位,滚轮/移动不进入磨损。
+//    · hDevice → MouseProfile 固定槽缓存,首次点击或有效移动后后台解析;
+//    · 点击只统计 RI_MOUSE_* 的按下位；相对移动单独累计到对应鼠标的距离档案。
 //
 //  C# 5:无 $"…" / ?. / => 成员 / nameof / out var / 元组。
 // ============================================================================
@@ -89,7 +89,7 @@ namespace KeyMouseStats
         public bool Resolving;
     }
 
-    /// <summary>RawInput 鼠标 → 每设备按下计数。</summary>
+    /// <summary>RawInput 鼠标 → 每设备点击与移动距离。</summary>
     internal static class MouseDeviceRegistry
     {
         private const int Capacity = 32;
@@ -104,16 +104,28 @@ namespace KeyMouseStats
             if (flags == 0) return;
             ushort downs = (ushort)(flags & 0x0155);   // 左/右/中/X1/X2 的按下位
             if (downs == 0) return;
+            MouseDeviceSlot slot = GetOrCreateSlot(hDevice);
+            if (slot == null) { Count(PeripheralMouseWear.UnknownProfile, downs, now); return; }
+            slot.LastSeenTicks = Environment.TickCount;
+            Count(slot.Profile, downs, now);
+        }
 
+        internal static void HandleMovement(IntPtr hDevice, double meters)
+        {
+            if (double.IsNaN(meters) || double.IsInfinity(meters) || meters <= 0) return;
+            MouseDeviceSlot slot = GetOrCreateSlot(hDevice);
+            if (slot == null) { PeripheralMouseWear.UnknownProfile.AddMovement(meters); return; }
+            slot.LastSeenTicks = Environment.TickCount;
+            if (slot.Profile != null) slot.Profile.AddMovement(meters);
+        }
+
+        private static MouseDeviceSlot GetOrCreateSlot(IntPtr hDevice)
+        {
             MouseDeviceSlot slot = Find(hDevice);
             if (slot == null)
             {
                 slot = TakeSlot(hDevice);
-                if (slot == null)
-                {
-                    Count(PeripheralMouseWear.UnknownProfile, downs, now);
-                    return;
-                }
+                if (slot == null) return null;
                 slot.Profile = PeripheralMouseWear.CreatePendingProfile(hDevice);
                 slot.Resolving = true;
                 MouseDeviceSlot captured = slot;
@@ -139,8 +151,7 @@ namespace KeyMouseStats
                 });
             }
 
-            slot.LastSeenTicks = Environment.TickCount;
-            Count(slot.Profile, downs, now);
+            return slot;
         }
 
         private static void Count(MouseProfile profile, ushort downs, DateTime now)

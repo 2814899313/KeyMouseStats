@@ -356,6 +356,38 @@ namespace KeyMouseStats
         }
 
         /// <summary>
+        /// 按日期区间读取输入突发段。day 列是 'yyyy-MM-dd' 文本,ISO 序与字典序一致,
+        /// 所以区间比较可以直接走字符串。一次查询读完整个区间,避免逐日开关库。
+        /// </summary>
+        internal List<FlowBurstRow> ReadBurstsForRange(string fromDay, string toDay)
+        {
+            List<FlowBurstRow> rows = new List<FlowBurstRow>();
+            using (KmsStmt statement = Prepare(
+                "SELECT id, start_ts_ms, end_ts_ms, key_count, iki_avg_ms, iki_var, " +
+                "backspace_rate, switch_count, process_path, category_id FROM events_input_burst " +
+                "WHERE day >= ? AND day <= ? ORDER BY start_ts_ms ASC, id ASC;"))
+            {
+                statement.Bind(new object[] { fromDay, toDay });
+                while (statement.Step())
+                {
+                    FlowBurstRow row = new FlowBurstRow();
+                    row.Id = statement.ColumnLong(0);
+                    row.StartMs = statement.ColumnLong(1);
+                    row.EndMs = statement.ColumnLong(2);
+                    row.KeyCount = statement.ColumnLong(3);
+                    row.IkiAvgMs = statement.ColumnDouble(4);
+                    row.IkiVar = statement.ColumnDouble(5);
+                    row.BackspaceRate = statement.ColumnDouble(6);
+                    row.SwitchCount = statement.ColumnLong(7);
+                    row.ProcessPath = statement.ColumnText(8);
+                    row.CategoryId = (int)statement.ColumnLong(9);
+                    rows.Add(row);
+                }
+            }
+            return rows;
+        }
+
+        /// <summary>
         /// 批量回填 semantic_tag('deep' | 'normal' | 'fragmented' | 'idle')。
         /// 幂等:只更新值确实不同的行;返回真正改动的行数。单事务提交,失败回滚。
         /// </summary>

@@ -58,6 +58,7 @@ namespace KeyMouseStats
             }
             Store.Today = live;
             Active = true;
+            PeripheralBattery.InvalidateBindingsForSampleMode();
         }
 
         /// <summary>退出示例模式,把真实引用快照原样还回去。重复调用无副作用。</summary>
@@ -73,6 +74,7 @@ namespace KeyMouseStats
             _savedToday = null;
             _savedTotal = null;
             Active = false;
+            PeripheralBattery.Refresh();
         }
 
         internal static void Toggle()

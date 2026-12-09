@@ -58,8 +58,8 @@ namespace KeyMouseStats
         private static readonly double[] Edges = { 50, 100, 200, 500, 1000, 2000, 5000 };
         /// <summary>超过此时长视为挂机或丢失 UP,丢弃并计入丢弃数。</summary>
         public const double MaxHoldMs = 60000;
-        /// <summary>每小时按键保存的逐键明细上限,超出并入「其他按键」。</summary>
-        public const int KeyDetailLimit = 48;
+        /// <summary>每天保存的逐键明细上限,超出并入「其他按键」。48 会把长尾键整天砍掉,128 覆盖真实键盘的全部键位。</summary>
+        public const int KeyDetailLimit = 128;
         /// <summary>每天保存的应用数上限,超出并入「其他应用汇总」。</summary>
         public const int AppDetailLimit = 12;
         public const int OtherKey = -1;

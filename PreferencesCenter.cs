@@ -751,7 +751,7 @@ namespace KeyMouseStats
             PageBuilder b = new PageBuilder(this, page);
             b.Title("重置与危险操作", "这些操作不可撤销；数据管理里仍可先用备份或导出做保护。");
             b.Heading("统计重置");
-            b.Muted("外设健康里程碑不在重置范围内，可在「按键排行 → 外设健康」单独处理。", 34);
+            b.Muted("外设电量历史独立保存，不在统计重置范围内，可在「按键排行 → 外设电量」查看。", 34);
             b.ButtonRow("重置今日统计", "只清空今天正在累计的键鼠计数，历史记录不变。", "重置今日…",
                 delegate { if (_hooks.ResetToday != null) _hooks.ResetToday(this); }, true);
             b.ButtonRow("重置全部统计", "清空今日、全部历史日记录与历史月明细文件；建议先导出备份。", "重置全部…",
@@ -798,9 +798,9 @@ namespace KeyMouseStats
 
             internal static void FocusRing(Graphics g, RectangleF rect)
             {
-                using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 6))
-                using (Pen focus = new Pen(ArtTheme.Current.Accent, 1.5f) { DashStyle = DashStyle.Dot })
-                    g.DrawPath(focus, path);
+                // 控件会裁掉自身边界外的像素,所以偏好侧画在内缩矩形上;线宽与颜色走全站唯一实现。
+                UiPrimitives.FocusRing(g, rect, UiPrimitives.Metrics.ChipRadius,
+                    InsightSemanticColors.Current.InteractionFocus);
             }
         }
 

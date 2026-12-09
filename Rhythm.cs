@@ -717,7 +717,7 @@ namespace KeyMouseStats
         {
             if (_hourView == RhythmViewHours)
                 return HourRangeName() + (_hourRange == 0 ? "进行中" : _hourRange == 5 ? "可用明细" : "")
-                    + " · 柱高/显著度=数值 · 框=当前小时 · 悬停明细";
+                    + " · 柱高 = 数值 · 框 = 当前小时 · 悬停看明细";
             if (_hourView == RhythmViewMatrix)
                 return _matrixMode == 1
                     ? "行为近 7 个自然日，列为 0–23 点 · 斜线=无记录或尚未到来 · 点击日期查看单日时间轴"
@@ -745,13 +745,11 @@ namespace KeyMouseStats
             long[] vals = HourValues(HourDays());
             RectangleF card = HourChartRect();
             string rangeName = HourRangeName();
-            string hourTitle = _hourMetric == 2 ? "各时段累计活跃时长 · " + rangeName + " · 纵轴为分钟 · 颜色越浓越活跃"
-                : _hourMetric == 0 ? "各时段击键分布 · " + rangeName + " · 颜色越浓越活跃"
-                : "各时段点击分布 · " + rangeName + " · 颜色越浓越活跃";
-            if (Cw < 760f)
-                hourTitle = "各时段" + (_hourMetric == 2 ? "活跃时长" : _hourMetric == 1 ? "点击" : "击键")
-                    + " · " + rangeName;
-            PaintCard(g, card.X, card.Y, card.Width, card.Height, hourTitle);
+            string hourTitle = _hourMetric == 2 ? "各时段活跃时长" : _hourMetric == 0 ? "各时段击键分布" : "各时段点击分布";
+            // 范围 / 单位 / 色阶都算口径,挪到标题右侧的弱化小字;窄宽度下只留范围,标题行放不下三条。
+            string hourNote = rangeName + (_hourMetric == 2 ? " · 纵轴为分钟" : "") + " · 颜色越浓越活跃";
+            if (Cw < 760f) hourNote = rangeName;
+            PaintCard(g, card.X, card.Y, card.Width, card.Height, hourTitle, hourNote);
             PaintHourBars(g, card, vals);
 
             int peak = 0; long peakV = 0; int active = 0; long sum = 0;
@@ -773,8 +771,9 @@ namespace KeyMouseStats
                 AppText(g, "切换日期范围或先积累一些键鼠输入后再看分布。", _fInsightBody, empty.InsightMuted,
                     new RectangleF(card.X + 50f, card.Y + card.Height / 2f + 14f, card.Width - 100f, 22f), false);
             }
-            string[] t1 = { "最忙时段", "活跃小时", "峰值/小时", "深夜占比 0-6点" };
-            if (_hourMetric == 2) { t1[1] = "有活动时段"; t1[2] = "峰值日均 · " + _hoursObservedDays + "记录日"; }
+            string[] t1 = { "最忙时段", "活跃小时", "峰值/小时", "深夜占比" };
+            string[] n1 = { null, null, null, "0–6 点" };
+            if (_hourMetric == 2) { t1[1] = "有活动时段"; t1[2] = "峰值日均"; n1[2] = _hoursObservedDays + " 个记录日"; }
             _chipLedger.Add(RhythmSubviewChipId, card);
             string[] t2 = {
                 peakV > 0 ? string.Format("{0:00}:00–{1:00}:00", peak, (peak + 1) % 24) : "--",
@@ -783,7 +782,7 @@ namespace KeyMouseStats
                     ? ActivityMonitor.FormatDuration(peakV / (double)_hoursObservedDays) : "--") : Analysis.FmtCount(peakV),
                 nightPct };
             if (_hoursLayout != null && _hoursLayout.ShowStats)
-                PaintHourStatCards(g, t1, t2, _hoursLayout.Stats.Y);
+                PaintHourStatCards(g, t1, t2, n1, _hoursLayout.Stats.Y);
         }
 
         private long[] HourValues(IEnumerable<DayRecord> days)
@@ -860,6 +859,15 @@ namespace KeyMouseStats
 
         private void PaintHourStatCards(Graphics g, string[] titles, string[] values, float y)
         {
+            PaintHourStatCards(g, titles, values, null, y);
+        }
+
+        /// <summary>
+        /// 统计卡的标题只放指标名,口径(记录日数 / 时段范围 / 累计方式)写在标题行右侧的弱化小字里。
+        /// 旧版把口径拼进标题(「峰值日均 · 30记录日」「深夜占比 0-6点」),主词被口径挤掉,读不出这是哪一项。
+        /// </summary>
+        private void PaintHourStatCards(Graphics g, string[] titles, string[] values, string[] notes, float y)
+        {
             InsightSemanticColors palette = InsightSemanticColors.Current;
             int columns = Cw >= 760f ? 4 : Cw >= 420f ? 2 : 1;
             float gap = 16f;
@@ -878,6 +886,18 @@ namespace KeyMouseStats
                 float textY = tileH > 90f ? ty + (tileH - 48f) / 2f : ty;
                 using (SolidBrush b = new SolidBrush(palette.InsightMuted))
                     g.DrawString(titles[i], _fSmall, b, x + 16, textY + 8);
+                string note = notes != null && i < notes.Length ? notes[i] : null;
+                if (!string.IsNullOrEmpty(note))
+                {
+                    float left = x + 16 + g.MeasureString(titles[i], _fSmall).Width + 8f;
+                    float width = x + tileW - 14f - left;
+                    if (width >= 36f)
+                        using (SolidBrush b = new SolidBrush(palette.InsightMuted))
+                        using (StringFormat format = new StringFormat { Alignment = StringAlignment.Far,
+                            LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter,
+                            FormatFlags = StringFormatFlags.NoWrap })
+                            g.DrawString(note, _fAxis, b, new RectangleF(left, textY + 4, width, 20), format);
+                }
                 using (SolidBrush b = new SolidBrush(palette.Text))
                     g.DrawString(values[i], _fNum2, b, x + 16, textY + 24);
             }
@@ -1301,12 +1321,13 @@ namespace KeyMouseStats
             int peak = 0;
             for (int h = 1; h < 24; h++) if (hourSums[h] > hourSums[peak]) peak = h;
             PaintHourStatCards(g,
-                new[] { "最活跃的一天", "最忙时段 · 七日累计", "日均" + HourMetricName(), "覆盖" },
+                new[] { "最活跃的一天", "最忙时段", "日均" + HourMetricName(), "覆盖" },
                 new[] {
                     busiest > 0 ? bestDay.ToString("MM.dd ddd") : "--",
                     hourSums[peak] > 0 ? peak.ToString("00") + ":00–" + ((peak + 1) % 24).ToString("00") + ":00" : "--",
                     sampled > 0 ? DateValueText(totalSum / sampled) : "--",
-                    sampled + " / 7 天" }, HourChartRect().Bottom + 14f);
+                    sampled + " / 7 天" },
+                new[] { null, "七日累计", null, null }, HourChartRect().Bottom + 14f);
         }
 
         // ---------------------------------------------------------------- 2 · 单日时间轴
@@ -2802,7 +2823,9 @@ namespace KeyMouseStats
                     totalText,
                     "活跃 " + activeDays + " 天 / 记录 " + knownDays + " 天",
                     "异常 " + anomalies + " 天" };
-                Color[] chipInks = { palette.DataActive, palette.Text, palette.DataObservedIdle };
+                // 异常天数是警示语义:0 天不是异常,不能继续用橙色,否则页面上永远挂着一个假警报。
+                Color[] chipInks = { palette.DataActive, palette.Text,
+                    anomalies > 0 ? palette.DataObservedIdle : palette.InsightMuted };
                 float chipW = Math.Min(166f, Math.Max(80f, (Cw - 52f) / 3f));
                 float chipX = Cx + Cw - 3 * (chipW + 8) - 14, chipY = cardTop + 4f;
                 for (int i = 0; i < chipTexts.Length; i++)

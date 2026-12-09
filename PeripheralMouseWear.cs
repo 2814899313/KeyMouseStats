@@ -44,6 +44,25 @@ namespace KeyMouseStats
         public long Right;
         public long Middle;
         public long X;
+        private double _moveMeters = -1; // Old profiles have no per-device distance history.
+
+        internal double TotalMoveMeters { get { return Interlocked.CompareExchange(ref _moveMeters, 0, 0); } }
+        internal void AddMovement(double meters)
+        {
+            if (double.IsNaN(meters) || double.IsInfinity(meters) || meters <= 0) return;
+            double before, after;
+            do
+            {
+                before = TotalMoveMeters;
+                after = Math.Max(0, before) + meters;
+                if (double.IsInfinity(after)) return;
+            } while (Interlocked.CompareExchange(ref _moveMeters, after, before) != before);
+        }
+        internal void TransferMovementTo(MouseProfile target)
+        {
+            double meters = Interlocked.Exchange(ref _moveMeters, -1);
+            if (meters >= 0) target.AddMovement(meters);
+        }
 
         public readonly long[] DayStamp = new long[DaySlots];
         public readonly long[] DayLeft = new long[DaySlots];
@@ -111,6 +130,7 @@ namespace KeyMouseStats
             Interlocked.Exchange(ref Right, 0);
             Interlocked.Exchange(ref Middle, 0);
             Interlocked.Exchange(ref X, 0);
+            Interlocked.Exchange(ref _moveMeters, -1);
             for (int i = 0; i < DaySlots; i++)
             {
                 DayStamp[i] = 0;
@@ -155,7 +175,8 @@ namespace KeyMouseStats
                 + RatedRight.ToString(CultureInfo.InvariantCulture) + "|"
                 + PeripheralWear.TimeText(Since) + "|"
                 + (Seeded ? "1" : "0") + "|"
-                + LastSeenUtcTicks.ToString(CultureInfo.InvariantCulture);
+                + LastSeenUtcTicks.ToString(CultureInfo.InvariantCulture) + "|"
+                + TotalMoveMeters.ToString("R", CultureInfo.InvariantCulture);
         }
 
         internal string EncodeButtons()
@@ -208,6 +229,10 @@ namespace KeyMouseStats
             profile.Since = PeripheralWear.ParseTime(p[9]);
             profile.Seeded = p[10] == "1";
             profile.LastSeenUtcTicks = PeripheralWear.ParseLong(p[11]);
+            double meters;
+            if (p.Length >= 13 && double.TryParse(p[12], NumberStyles.Float, CultureInfo.InvariantCulture, out meters)
+                && !double.IsNaN(meters) && !double.IsInfinity(meters) && meters >= 0)
+                Interlocked.Exchange(ref profile._moveMeters, meters);
             return profile;
         }
 
@@ -622,6 +647,7 @@ namespace KeyMouseStats
 
         private static void AddClicks(MouseProfile from, MouseProfile to)
         {
+            from.TransferMovementTo(to);
             Interlocked.Add(ref to.Left, Interlocked.Exchange(ref from.Left, 0));
             Interlocked.Add(ref to.Right, Interlocked.Exchange(ref from.Right, 0));
             Interlocked.Add(ref to.Middle, Interlocked.Exchange(ref from.Middle, 0));

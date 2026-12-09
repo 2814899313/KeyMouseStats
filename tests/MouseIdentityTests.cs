@@ -21,6 +21,7 @@ internal static class MouseIdentityTests
         Classes();
         HeaderRoundTrip();
         Registry();
+        MovementRegistry();
         Console.WriteLine("MouseIdentityTests: " + _checks + " 项断言通过");
     }
 
@@ -91,5 +92,34 @@ internal static class MouseIdentityTests
         Check(PeripheralMouseWear.SnapshotMice(false).Count == 1, "拔出后档案保留");
         MouseDeviceRegistry.ResetForTest();
         PeripheralMouseWear.BeginLoad();
+    }
+    private static void MovementRegistry()
+    {
+        PeripheralMouseWear.BeginLoad(); MouseDeviceRegistry.ResetForTest();
+        MouseDeviceSlot firstSlot = null, otherSlot = null;
+        MouseProfile firstPending = null, otherPending = null;
+        using (ManualResetEvent firstReady = new ManualResetEvent(false))
+        using (ManualResetEvent otherReady = new ManualResetEvent(false))
+        {
+            IntPtr firstHandle = new IntPtr(0x9931), otherHandle = new IntPtr(0x9932);
+            MouseDeviceRegistry.Resolver = delegate(IntPtr handle) { return null; };
+            MouseDeviceRegistry.ResolveCompleted = delegate(MouseDeviceSlot slot, MouseProfile pending, MouseIdentity ignored) {
+                if (slot.Handle == firstHandle) { firstSlot = slot; firstPending = pending; firstReady.Set(); }
+                else { otherSlot = slot; otherPending = pending; otherReady.Set(); }
+            };
+            MouseDeviceRegistry.HandleMovement(firstHandle, 0.0254);
+            MouseDeviceRegistry.HandleMovement(otherHandle, 2.5);
+            Check(firstReady.WaitOne(2000) && otherReady.WaitOne(2000), "仅移动也会解析鼠标身份");
+            MouseIdentity firstId = new MouseIdentity { Id = "mouse:move1", InstanceKey = "TEST\\MOVE1", FriendlyName = "Mouse 1" };
+            MouseIdentity otherId = new MouseIdentity { Id = "mouse:move2", InstanceKey = "TEST\\MOVE2", FriendlyName = "Mouse 2" };
+            firstSlot.Profile = PeripheralMouseWear.ResolvePending(firstPending, firstId);
+            otherSlot.Profile = PeripheralMouseWear.ResolvePending(otherPending, otherId);
+            MouseDeviceRegistry.HandleMovement(firstHandle, 1);
+            MouseDeviceRegistry.HandleButtons(firstHandle, 1, DateTime.Today);
+            Check(Math.Abs(firstSlot.Profile.TotalMoveMeters - 1.0254) < 0.000001 && otherSlot.Profile.TotalMoveMeters == 2.5,
+                "RawInput 移动距离按 hDevice 隔离");
+            Check(firstSlot.Profile.TotalClicks == 1 && otherSlot.Profile.TotalClicks == 0, "移动不会增加点击计数");
+        }
+        MouseDeviceRegistry.ResetForTest(); PeripheralMouseWear.BeginLoad();
     }
 }

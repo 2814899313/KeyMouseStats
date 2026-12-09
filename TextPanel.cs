@@ -554,13 +554,13 @@ namespace KeyMouseStats
             // 标题里的 TOP N 跟着格子容量走:基准 20,2K 自动扩到 40+。
             int charColumns = TextGridColumns(textBodyW);
             int charCapacity = charColumns * TextGridRows(textBodyH);
-            PaintCard(g, Cx, row3Y, leftW, row3H, _textWordTab == 0 ? "高频字符 · TOP " + charCapacity
-                : _textWordTab == 1 ? "高频词组 · TOP " + charCapacity : "输出应用 · 按字数");
+            string topTitle = _textWordTab == 0 ? "高频字符" : _textWordTab == 1 ? "高频词组" : "输出应用";
+            string topNote = _textWordTab == 2 ? "按字数" : "TOP " + charCapacity;
+            PaintCard(g, Cx, row3Y, leftW, row3H, topTitle, topNote);
             if (_textWordTab == 2)
             {
-                string title = "输出应用 · 按字数";
-                SizeF titleSize = g.MeasureString(title, _fH2);
-                RectangleF info = new RectangleF(Cx + 18 + titleSize.Width + 6, row3Y + 9, 18, 22);
+                float used = g.MeasureString(topTitle, _fH2).Width + 12f + g.MeasureString(topNote, _fAxis).Width;
+                RectangleF info = new RectangleF(Cx + 18 + used + 6, row3Y + 9, 18, 22);
                 AppText(g, "ⓘ", _fAxis, Csub, info, false);
                 AddTextHit(info, 6, 0);
             }

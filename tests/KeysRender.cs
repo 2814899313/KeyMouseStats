@@ -70,6 +70,12 @@ internal static class KeysRender
                     day.Holds[top[i]] = hold;
                 }
                 for (int b = 0; b < bucketCounts.Length; b++) day.HoldBuckets[b] = bucketCounts[b];
+                // 「其他按键」桶:让按住视图的脚注走到有无法定位时长的那一支。
+                KeyHold other = new KeyHold();
+                other.Count = 12;
+                other.TotalMs = 12 * 180;
+                other.MaxMs = 420;
+                day.Holds[HoldTracker.OtherKey] = other;
                 foreach (long bucket in bucketCounts) day.HoldCount += bucket;
                 day.HoldTotalMs = 420 * 30 + 380 * 80 + 300 * 150 + 180 * 320 + 90 * 700 + 40 * 1400 + 12 * 3000 + 3 * 6000;
                 day.HoldMaxMs = 7200;

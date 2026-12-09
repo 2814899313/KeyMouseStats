@@ -13,7 +13,7 @@ namespace KeyMouseStats
     internal sealed partial class Dashboard
     {
         private int _appDays = 1, _appPage;
-        /// <summary>0 次数列表 / 1 APM 效率 / 2 时长占比。</summary>
+        /// <summary>0 次数列表 / 1 APM 效率 / 2 时长占比 / 3 时段分布 / 4 切换频率。</summary>
         private int _appView;
         private bool _appsByWindow;
         private bool _onlyUnclassified;
@@ -85,7 +85,7 @@ namespace KeyMouseStats
             if (id == 64) return;   // 报告页已退役;应用详情由行内抽屉承接
             if (id == 69) { _appDetail = null; return; }
             if (id == 65) { _appKeyGroups = !_appKeyGroups; _appPage = 0; return; }
-            if (id == 66 || id == 67 || id == 68 || id == 80) { _appView = id == 80 ? 3 : id - 66; _appPage = 0; _comparePicked.Clear(); _appDetail = null; return; }
+            if (id == 66 || id == 67 || id == 68 || id == 80 || id == 81) { _appView = id == 80 ? 3 : id == 81 ? 4 : id - 66; _appPage = 0; _comparePicked.Clear(); _appDetail = null; return; }
             if (id == 40) _appPage = Math.Max(0, _appPage - 1);
             else if (id == 41) _appPage = Math.Min(_appPageCount - 1, _appPage + 1);
             else if (id == 50 || id == 51) { _appsByWindow = id == 51; if (id == 50) _onlyUnclassified = false; _appPage = 0; _appDetail = null; }
@@ -184,9 +184,15 @@ namespace KeyMouseStats
 
         private void AppChip(Graphics g, int id, float x, float y, float width, string text, bool selected)
         {
+            AppChip(g, id, x, y, width, text, selected, true);
+        }
+
+        /// <summary>禁用态不登记命中区,鼠标与 Tab 都摸不到它。</summary>
+        private void AppChip(Graphics g, int id, float x, float y, float width, string text, bool selected, bool enabled)
+        {
             RectangleF rect = new RectangleF(x, y, width, 30);
-            _chipLedger.Add(id, rect);
-            PaintChip(g, rect, text, selected, null);
+            if (enabled) _chipLedger.Add(id, rect);
+            PaintChipFont(g, rect, text, selected, null, _fChip, enabled);
         }
 
         private void AppText(Graphics g, string text, Font font, Color color, RectangleF rect, bool right)
@@ -333,17 +339,18 @@ namespace KeyMouseStats
             PaintCardBase(g, Cx, cardTop, Cw, cardH);
             if (_appDetail != null) { PaintAppDetail(g); return; }
             AppText(g, _appsByWindow ? "窗口标题 / 应用" : "应用 / 进程路径", _fH2, Ctext, new RectangleF(Cx + 18, 242, 260, 24), false);
-            string[] views = { "次数", "APM 效率", "时长占比", "时段分布" };
-            int[] viewIds = { 66, 67, 68, 80 };
+            string[] views = { "次数", "APM", "占比", "时段", "切换" };
+            int[] viewIds = { 66, 67, 68, 80, 81 };
             for (int i = 0; i < views.Length; i++)
-                AppChip(g, viewIds[i], Cx + 286 + i * 82, 238, 76, views[i], _appView == i);
+                AppChip(g, viewIds[i], Cx + 286 + i * 70, 238, 64, views[i], _appView == i);
             if (_appView == 0)
-                AppChip(g, 65, Cx + 286 + views.Length * 82, 238, 88, "键位构成", _appKeyGroups);
-            AppChip(g, 63, Cx + Cw - 106, 238, 106, "待标注 " + pending, _onlyUnclassified);
+                AppChip(g, 65, Cx + 286 + views.Length * 70, 238, 80, "键位构成", _appKeyGroups);
+            AppChip(g, 63, Cx + Cw - 106, 238, 106, "待标注 " + pending, _onlyUnclassified, pending > 0);
 
             if (_appView == 1) { PaintAppsApm(g, rows); return; }
             if (_appView == 2) { PaintAppsShare(g, rows); return; }
             if (_appView == 3) { PaintAppsHours(g); return; }
+            if (_appView == 4) { PaintAppsSwitches(g); return; }
             PaintAppsTable(g, rows, keyGroups);
         }
 
@@ -405,7 +412,9 @@ namespace KeyMouseStats
                 observedDays++;
                 for (int h = 0; h < 24; h++) hours[h] += values[h];
             }
-            AppText(g, "应用 × 时段 · 按有观测日平均到每小时", _fSmall, Csub, new RectangleF(left, 320, width, 18), false);
+            AppText(g, "应用 × 时段", _fSmall, Csub, new RectangleF(left, 320, 90, 18), false);
+            AppText(g, "按有观测日平均到每小时", _fAxis, Csub,
+                new RectangleF(left + g.MeasureString("应用 × 时段", _fSmall).Width + 10f, 320, 260, 18), false);
             double peak = 0;
             if (observedDays > 0) for (int h = 0; h < 24; h++) { hours[h] /= observedDays; peak = Math.Max(peak, hours[h]); }
             float cellW = width / 24f, cellY = 340, cellH = 30;
@@ -512,7 +521,9 @@ namespace KeyMouseStats
             {
                 // 只画前 5 个有效桶:第 6 桶「未归位」在应用维度结构性恒为 0(采集侧只会写 0~4 号桶),
                 // 画出来就是一条永远为零的死图例。历史残差只在行明细气泡里按需出现。
-                AppText(g, "通用标签 · 游戏类应用悬停显示游戏语义", _fAxis, Csub, new RectangleF(Cx + 18, 274, 340, 20), false);
+                AppText(g, "通用标签", _fSmall, Csub, new RectangleF(Cx + 18, 274, 70, 20), false);
+                AppText(g, "游戏类应用悬停显示游戏语义", _fAxis, Csub,
+                    new RectangleF(Cx + 18 + g.MeasureString("通用标签", _fSmall).Width + 10f, 274, 260, 20), false);
                 float legendX = keyBarX;
                 for (int i = 0; i < keyBuckets; i++)
                 {
@@ -525,7 +536,9 @@ namespace KeyMouseStats
             }
             else
             {
-                AppText(g, "对比 · 勾选两项并排查看", _fSmall, Csub, new RectangleF(Cx + 4, 274, 300, 22), false);
+                AppText(g, "对比", _fSmall, Csub, new RectangleF(Cx + 4, 274, 60, 22), false);
+                AppText(g, "勾选两项并排查看", _fAxis, Csub,
+                    new RectangleF(Cx + 4 + g.MeasureString("对比", _fSmall).Width + 10f, 274, 240, 22), false);
                 for (int i = 0; i < headings.Length; i++)
                     AppText(g, headings[i], _fSmall, Csub, new RectangleF(columnX[i], 274, 80, 22), i > 0);
             }
@@ -693,11 +706,18 @@ namespace KeyMouseStats
                 PaintChip(g, _appCompareClearRect, "清除对比", false, null);
             }
             else AppText(g, reason, _fSmall, Csub, new RectangleF(Cx + 18, footTop + 7, Cw - 40, 18), false);
-            AppText(g, "共 " + rows.Count + " 项 · 按击键排序 · " + (_appPage + 1) + " / " + _appPageCount + " 页"
+            bool paged = _appPageCount > 1;
+            AppText(g, "共 " + rows.Count + " 项 · 按击键排序"
+                + (paged ? " · " + (_appPage + 1) + " / " + _appPageCount + " 页" : "")
                 + (_comparePicked.Count == 1 ? " · 再勾选一个应用即可对比" : ""),
                 _fSmall, Csub, new RectangleF(Cx + 18, footTop + 27, 600, 24), false);
-            AppChip(g, 40, Cx + Cw - 186, footTop + 16, 80, "上一页", false);
-            AppChip(g, 41, Cx + Cw - 96, footTop + 16, 80, "下一页", false);
+            // 只有一页时不画翻页控件:「1 / 1 页」配两颗点不动的按钮只是噪音。
+            // 多页时走 PaintStepChip,到边界自动置灰且不登记命中区。
+            if (paged)
+            {
+                PaintStepChip(g, new RectangleF(Cx + Cw - 186, footTop + 16, 80, 30), "上一页", _appPage > 0, 40);
+                PaintStepChip(g, new RectangleF(Cx + Cw - 96, footTop + 16, 80, 30), "下一页", _appPage < _appPageCount - 1, 41);
+            }
             // 气泡最后画:盖在行与页脚之上,不抢占页脚说明位,对比摘要占着页脚时也能看比例。
             if (keyHoverRow != null)
                 PaintKeyBucketPopover(g, keyHoverRow, keyHoverGroups, keyHoverTotal, keyHoverSeg, keyHoverBar, mouse);
@@ -1007,6 +1027,116 @@ namespace KeyMouseStats
             AppText(g, coverage, _fSmall, Csub, new RectangleF(left, footTop + 18, right - left, 18), false);
         }
 
+        /// <summary>
+        /// 应用切换频率。DayRecord.AppSwitches 是裸的每日计数,采集侧不按应用归因,
+        /// 所以这里只能给总量与频率,给不出「从 A 切到 B」的流转。
+        /// </summary>
+        private void PaintAppsSwitches(Graphics g)
+        {
+            float cardTop, cardH, cardBottom;
+            AppCardFrame(out cardTop, out cardH, out cardBottom);
+            List<DayRecord> days = AppRangeDays();
+            float left = Cx + 18, right = Cx + Cw - 18;
+            float width = right - left;
+            float footTop = cardBottom - 38f;
+
+            long totalSwitches = 0;
+            double totalObserved = 0;
+            int covered = 0;
+            DayRecord peak = null;
+            for (int i = 0; i < days.Count; i++)
+            {
+                DayRecord day = days[i];
+                if (day == null || day.IsEmpty) continue;
+                totalSwitches += day.AppSwitches;
+                totalObserved += day.AppObservedSeconds;
+                if (day.AppSwitches <= 0) continue;
+                covered++;
+                if (peak == null || day.AppSwitches > peak.AppSwitches) peak = day;
+            }
+            double observedHours = totalObserved / 3600.0;
+
+            string summary = covered == 0 ? "当前范围没有应用切换记录"
+                : "共 " + Analysis.FmtCount(totalSwitches) + " 次切换 · 前台观测 "
+                  + ActivityMonitor.FormatDuration(totalObserved) + " · 覆盖 " + covered + " 天";
+            AppText(g, summary, _fSmall, Csub, new RectangleF(left, 274, width, 20), false);
+
+            string[] labels = { "切换总数", "每前台小时切换", "切换最多的一天", "覆盖天数" };
+            string[] values = {
+                Analysis.FmtCount(totalSwitches),
+                observedHours > 0 ? (totalSwitches / observedHours).ToString("0.0", CultureInfo.InvariantCulture) : "--",
+                peak == null ? "--" : peak.Date.ToString("MM-dd", CultureInfo.InvariantCulture) + " · " + Analysis.FmtCount(peak.AppSwitches),
+                covered.ToString(CultureInfo.InvariantCulture) + " 天"
+            };
+            float tileGap = 12f;
+            float tileW = (width - tileGap * 3) / 4f;
+            for (int i = 0; i < 4; i++)
+            {
+                float x = left + i * (tileW + tileGap);
+                PaintCardBase(g, x, 298, tileW, 52);
+                AppText(g, labels[i], _fSmall, Csub, new RectangleF(x + 12, 304, tileW - 24, 16), false);
+                AppText(g, values[i], _fNum2, i == 1 ? Cblue : Ctext, new RectangleF(x + 12, 320, tileW - 24, 24), false);
+            }
+
+            float plotLeft = left + 46, plotRight = right;
+            float plotTop = 372, plotBottom = cardBottom - 62f;
+            float plotW = plotRight - plotLeft, plotH = plotBottom - plotTop;
+            long maxSwitches = 0;
+            for (int i = 0; i < days.Count; i++)
+            {
+                DayRecord day = days[i];
+                if (day != null && !day.IsEmpty && day.AppSwitches > maxSwitches) maxSwitches = day.AppSwitches;
+            }
+            if (maxSwitches <= 0 || plotH < 20f)
+            {
+                AppText(g, "当前范围没有可绘制的切换数据", _fBody, Csub,
+                    new RectangleF(plotLeft, plotTop, plotW, Math.Max(20f, plotH)), false);
+                AppText(g, "切换次数从 1.8.0 起记录；旧数据只有击键与点击，没有前台切换观测。", _fSmall, Csub,
+                    new RectangleF(left, footTop, width, 18), false);
+                return;
+            }
+
+            using (Pen grid = new Pen(Color.FromArgb(25, Ctext)))
+                for (int i = 0; i <= 2; i++)
+                {
+                    float y = plotBottom - plotH * i / 2f;
+                    g.DrawLine(grid, plotLeft, y, plotRight, y);
+                    AppText(g, Analysis.FmtCount(maxSwitches * i / 2), _fAxis, Csub, new RectangleF(left, y - 8, 38, 16), true);
+                }
+
+            int count = days.Count;
+            float slot = plotW / count;
+            float barW = Math.Max(1f, Math.Min(26f, slot - 2f));
+            PointF mouse = MouseContent();
+            string reason = "每根柱 = 当天全部前台切换次数；切换率 = 切换次数 ÷ 当天前台观测小时。";
+            for (int i = 0; i < count; i++)
+            {
+                DayRecord day = days[i];
+                long value = day == null || day.IsEmpty ? 0 : day.AppSwitches;
+                float barH = (float)(value / (double)maxSwitches) * plotH;
+                float x = plotLeft + i * slot + (slot - barW) / 2f;
+                RectangleF bar = new RectangleF(x, plotBottom - barH, barW, Math.Max(1f, barH));
+                using (SolidBrush brush = new SolidBrush(value > 0 ? Cblue : Color.FromArgb(20, Ctext)))
+                    g.FillRectangle(brush, bar);
+                if (day == null || !bar.Contains(mouse)) continue;
+                double hours = day.AppObservedSeconds / 3600.0;
+                reason = day.Date.ToString("MM-dd", CultureInfo.InvariantCulture) + " · 切换 "
+                    + Analysis.FmtCount(value) + " 次 · 前台观测 "
+                    + ActivityMonitor.FormatDuration(day.AppObservedSeconds)
+                    + (hours > 0 ? " · 每小时 " + (value / hours).ToString("0.0", CultureInfo.InvariantCulture) + " 次" : "");
+            }
+
+            if (count > 0 && days[0] != null)
+                AppText(g, days[0].Date.ToString("MM-dd", CultureInfo.InvariantCulture), _fAxis, Csub,
+                    new RectangleF(plotLeft, plotBottom + 6, 60, 16), false);
+            if (count > 1 && days[count - 1] != null)
+                AppText(g, days[count - 1].Date.ToString("MM-dd", CultureInfo.InvariantCulture), _fAxis, Csub,
+                    new RectangleF(plotRight - 60, plotBottom + 6, 60, 16), true);
+            AppText(g, reason, _fSmall, Csub, new RectangleF(left, footTop, width, 18), false);
+            AppText(g, "切换次数是每日总量，采集侧不按应用归因，因此这里给不出应用之间的流转关系。", _fSmall, Csub,
+                new RectangleF(left, footTop + 18, width, 18), false);
+        }
+
         private void ExportAppsHours()
         {
             try
@@ -1266,6 +1396,29 @@ namespace KeyMouseStats
             catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
+        private void ExportAppsSwitches()
+        {
+            try
+            {
+                StringBuilder csv = new StringBuilder("日期,切换次数,前台观测秒数,每前台小时切换");
+                foreach (DayRecord day in AppRangeDays())
+                {
+                    if (day == null || day.IsEmpty) continue;
+                    double hours = day.AppObservedSeconds / 3600.0;
+                    csv.AppendLine();
+                    csv.Append(day.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                       .Append(',').Append(day.AppSwitches.ToString(CultureInfo.InvariantCulture))
+                       .Append(',').Append(day.AppObservedSeconds.ToString("0.###", CultureInfo.InvariantCulture))
+                       .Append(',').Append(hours > 0 ? (day.AppSwitches / hours).ToString("0.###", CultureInfo.InvariantCulture) : "");
+                }
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+                    "应用切换_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".csv");
+                File.WriteAllText(path, csv.ToString(), new UTF8Encoding(true));
+                ThemeMessage.Show(this, "已导出当前时间范围的每日切换次数：\n" + path, "导出成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { ThemeMessage.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+
         private void ExportApps()
         {
             try
@@ -1273,6 +1426,7 @@ namespace KeyMouseStats
                 if (_appView == 1) { ExportAppsApm(); return; }
                 if (_appView == 2) { ExportAppsShare(); return; }
                 if (_appView == 3) { ExportAppsHours(); return; }
+                if (_appView == 4) { ExportAppsSwitches(); return; }
                 string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
                     "应用统计_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".csv");
                 File.WriteAllText(path, AppActivity.Export(AppRangeDays()), new UTF8Encoding(true));

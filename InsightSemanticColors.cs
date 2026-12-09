@@ -107,6 +107,14 @@ namespace KeyMouseStats
         public Color InsightHighlight;
         public Color InsightMuted;
 
+        /// <summary>
+        /// 状态色。原先成功/失败提示各自直接取主题的 Green / Red,于是「保存失败」会画在绿色胶囊里。
+        /// 三个状态统一从这里取,并各自保证 4.5:1 —— 状态语义不再取决于调用方挑了哪个主题字段。
+        /// </summary>
+        public Color StatusSuccess;
+        public Color StatusWarning;
+        public Color StatusDanger;
+
         private static InsightSemanticColors _cached;
         private static ArtTheme _cachedTheme;
         private static int _cachedThemeId = int.MinValue;
@@ -217,6 +225,10 @@ namespace KeyMouseStats
             p.ChartGrid = Color.FromArgb(48, p.Text);
             p.InsightHighlight = ColorContrast.Ensure(
                 ArtTheme.Mix(theme.Orange, theme.Text, 0.18), surface, 4.5);
+
+            p.StatusSuccess = ColorContrast.Ensure(theme.Green, surface, 4.5);
+            p.StatusWarning = ColorContrast.Ensure(theme.Orange, surface, 4.5);
+            p.StatusDanger = ColorContrast.Ensure(theme.Red, surface, 4.5);
 
             // 心流三态从主题的 Cyan / Green / Orange 派生，保持主题血统但不等同于强调色。
             Color blue = Color.FromArgb(74, 122, 214);

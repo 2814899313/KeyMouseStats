@@ -246,7 +246,7 @@ namespace KeyMouseStats
                 }
                 csv.AppendLine();
                 csv.AppendLine("# 按住时长合计(毫秒),"+holdTotal+",其中无法定位到键位,"+unmappedHold);
-                csv.AppendLine("# 逐键明细只按虚拟键保存:主区 Enter 与小键盘 Enter 合并;Top 48 以外的按键无法定位。");
+                csv.AppendLine("# 逐键明细只按虚拟键保存:主区 Enter 与小键盘 Enter 合并;每天 Top "+HoldTracker.KeyDetailLimit+" 以外或配列外的按键无法定位。");
                 string path=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),"键盘热力_"+DateTime.Now.ToString("yyyyMMdd_HHmmss_fff")+".csv");
                 System.IO.File.WriteAllText(path,csv.ToString(),new System.Text.UTF8Encoding(true));
                 ThemeMessage.Show(this,"已导出：\n"+path,"导出成功",MessageBoxButtons.OK,MessageBoxIcon.Information);
@@ -538,7 +538,7 @@ namespace KeyMouseStats
             AppText(g,"配列覆盖 "+(total>0?(100.0*visible/total).ToString("0.0",CultureInfo.InvariantCulture):"0.0")+"%",_fSmall,Csub,new RectangleF(Cx+Cw-183,badgeY+3,160,24),true);
             string note;
             if(_selectedKeyScan>=0) note="已下钻到单个键位 · 按 Esc 或点空白处回到全部按键 · 三格统计已切换为该键的数据。";
-            else if(holdMode) note=unmappedHold>0?"含 "+HoldReportData.Duration(unmappedHold)+" 无法定位到键位(每天 Top 48 以外的按键) · 逐键明细按虚拟键归位，主区 Enter 与小键盘 Enter 合并。":"逐键明细按虚拟键归位：主区 Enter 与小键盘 Enter 合并，其余键位一一对应。";
+            else if(holdMode) note=unmappedHold>0?"含 "+HoldReportData.Duration(unmappedHold)+" 无法定位到键位(每天 Top "+HoldTracker.KeyDetailLimit+" 以外或配列外的按键) · 逐键明细按虚拟键归位，主区 Enter 与小键盘 Enter 合并。":"逐键明细按虚拟键归位：主区 Enter 与小键盘 Enter 合并，其余键位一一对应。";
             else note=legacy>0?"含 "+Analysis.FmtCount(legacy)+" 次旧记录，按键名近似归位；旧 Enter 无法区分主区与小键盘。":"按物理键位统计 · 标准 ANSI 示意，厂商自定义键位与 Fn 层可能不同。";
             AppText(g,note,_fSmall,Csub,new RectangleF(Cx+22,heatBottom-25f,Cw-44,20),false);
         }

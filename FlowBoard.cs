@@ -158,6 +158,9 @@ namespace KeyMouseStats
 
         private static readonly Dictionary<DateTime, FlowBoardData> Cache = new Dictionary<DateTime, FlowBoardData>();
         private static readonly Dictionary<DateTime, DateTime> Stamp = new Dictionary<DateTime, DateTime>();
+        private static readonly Dictionary<string, List<FlowBurstRow>> RangeCache = new Dictionary<string, List<FlowBurstRow>>();
+        private static readonly Dictionary<string, DateTime> RangeStamp = new Dictionary<string, DateTime>();
+        private const int RangeTtlSeconds = 30;
         private static readonly object Gate = new object();
 
         /// <summary>本地日期 → 当日 00:00:00 的 UTC Unix 毫秒(转发到数据类的同一实现,避免两处漂移)。</summary>
@@ -195,7 +198,46 @@ namespace KeyMouseStats
 
         internal static void Invalidate()
         {
-            lock (Gate) { Cache.Clear(); Stamp.Clear(); }
+            lock (Gate) { Cache.Clear(); Stamp.Clear(); RangeCache.Clear(); RangeStamp.Clear(); }
+        }
+
+        /// <summary>
+        /// 按日期区间读输入突发段;无能力或读失败时返回空表(不抛)。
+        /// 区间读取要扫多天,不能每次重绘都打一次库,所以带一个短 TTL 的缓存;
+        /// 当天数据会变,TTL 到期后自然刷新。
+        /// </summary>
+        internal static List<FlowBurstRow> BurstsForRange(DateTime from, DateTime to)
+        {
+            List<FlowBurstRow> rows = new List<FlowBurstRow>();
+            if (!Available) return rows;
+            string key = from.ToString("yyyy-MM-dd") + "|" + to.ToString("yyyy-MM-dd");
+            lock (Gate)
+            {
+                List<FlowBurstRow> cached;
+                DateTime stamp;
+                if (RangeCache.TryGetValue(key, out cached) && RangeStamp.TryGetValue(key, out stamp)
+                    && (DateTime.Now - stamp).TotalSeconds <= RangeTtlSeconds) return cached;
+            }
+            try
+            {
+#if !CLEAN_EDITION
+                string path = DatabasePath;
+                if (!File.Exists(path)) return rows;
+                using (KmsDb db = KmsDb.OpenReader(path))
+                    rows = db.ReadBurstsForRange(from.ToString("yyyy-MM-dd"), to.ToString("yyyy-MM-dd"));
+#endif
+            }
+            catch
+            {
+                rows = new List<FlowBurstRow>();
+            }
+            lock (Gate)
+            {
+                if (RangeCache.Count >= CacheLimit) { RangeCache.Clear(); RangeStamp.Clear(); }
+                RangeCache[key] = rows;
+                RangeStamp[key] = DateTime.Now;
+            }
+            return rows;
         }
 
         /// <summary>取某日看板数据;无能力或读失败时返回 HasData=false 的空对象(不抛)。</summary>

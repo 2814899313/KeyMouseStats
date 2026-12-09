@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>总览页 · 三个视觉方向</title>
+<style>
+:root{
+  --bg:#0F141E; --panel:#0A0F18; --card:#18202E; --card2:#1E2738; --line:#303F54;
+  --hair:rgba(255,255,255,.07); --hair2:rgba(255,255,255,.04);
+  --text:#E9EDF6; --muted:#A0ABBC; --dim:#6E7C90;
+  --blue:#729BFF; --green:#4BD2A8; --orange:#F1BB6F; --purple:#B19DF8; --red:#FF6B81; --cyan:#4CC9F0;
+  --r-card:14px; --r-tile:12px; --r-chip:9px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#05080d;color:var(--text);
+  font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum";font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+svg{display:block}
+
+/* ---------- 工具栏 ---------- */
+.toolbar{position:sticky;top:0;z-index:9;display:flex;align-items:center;gap:14px;
+  padding:10px 18px;background:#0A0F18;border-bottom:1px solid var(--line)}
+.toolbar h1{margin:0;font-size:14px;font-weight:600;letter-spacing:.02em}
+.seg{display:flex;gap:4px;padding:3px;background:#131A26;border:1px solid var(--line);border-radius:10px}
+.seg button{appearance:none;border:0;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;
+  padding:6px 12px;border-radius:7px;cursor:pointer;white-space:nowrap}
+.seg button.on{background:linear-gradient(180deg,#3C5CA8,#2B4480);color:#fff}
+.tb-note{font-size:12.5px;color:var(--muted)}
+.tb-note b{color:var(--text);font-weight:600}
+body.shot .toolbar{display:none}
+body.shot .stage{padding:0}
+
+/* ---------- 舞台 / 应用外框 ---------- */
+.stage{padding:26px}
+.app{width:1072px;height:724px;margin:0 auto;background:var(--bg);border-radius:12px;overflow:hidden;
+  display:flex;box-shadow:0 24px 70px rgba(0,0,0,.6)}
+body.shot .app{border-radius:0;box-shadow:none}
+
+/* ---------- 侧栏 ---------- */
+.sidebar{width:160px;flex:0 0 160px;background:var(--panel);border-right:1px solid #1D2838;
+  display:flex;flex-direction:column;padding:16px 10px 12px}
+.brand{display:flex;align-items:center;gap:9px;padding:0 6px 16px}
+.mark{width:34px;height:34px;border-radius:10px;background:linear-gradient(140deg,#7EA6FF,#4C6FD0);
+  display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:7px}
+.mark i{background:rgba(255,255,255,.92);border-radius:2px}
+.mark i:nth-child(2){opacity:.55}.mark i:nth-child(3){opacity:.55}
+.brand b{display:block;font-size:13.5px;letter-spacing:.04em}
+.brand span{display:block;font-size:9px;color:var(--dim);letter-spacing:.14em;margin-top:2px}
+.sec{font-size:10.5px;color:var(--dim);padding:6px 8px 6px;letter-spacing:.06em}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;
+  color:var(--muted);font-size:12.5px;text-decoration:none;position:relative}
+.nav a svg{width:17px;height:17px;flex:0 0 17px;opacity:.85}
+.nav a.on{background:linear-gradient(90deg,rgba(114,155,255,.20),rgba(114,155,255,.04));color:#fff}
+.nav a.on::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:3px;border-radius:2px;background:var(--blue)}
+.side-bottom{margin-top:auto}
+.dots{display:flex;flex-wrap:wrap;gap:5px;padding:4px 8px 12px}
+.dots i{width:13px;height:13px;border-radius:50%;display:block}
+.dots i.sel{outline:2px solid #fff;outline-offset:1px}
+.keys{border-top:1px solid #1D2838;padding-top:10px;font-size:10.5px;color:var(--dim);line-height:1.9}
+.keys div{display:flex;justify-content:space-between;padding:0 8px}
+.keys b{color:var(--muted);font-weight:400}
+
+/* ---------- 主区骨架 ---------- */
+.main{flex:1;min-width:0;padding:16px 22px 14px;display:flex;flex-direction:column}
+.dir{display:none;flex-direction:column;height:100%;min-height:0}
+body.dir-a .dir-a,body.dir-b .dir-b,body.dir-c .dir-c{display:flex}
+
+.hd{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.crumb{font-size:11px;color:var(--dim);letter-spacing:.04em}
+.title{display:flex;align-items:center;gap:10px;margin-top:6px}
+.title h2{margin:0;font-size:21px;font-weight:600;letter-spacing:.02em}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:11px;
+  background:rgba(75,210,168,.12);color:var(--green);font-size:11px}
+.pill i{width:5px;height:5px;border-radius:50%;background:var(--green)}
+.sub{font-size:11.5px;color:var(--muted);margin-top:7px}
+.stamp{display:flex;align-items:center;gap:7px;height:32px;padding:0 14px;border-radius:10px;
+  background:var(--card);border:1px solid var(--hair);font-size:12px;color:var(--muted)}
+.stamp i{width:6px;height:6px;border-radius:50%;background:var(--green)}
+
+.card{background:var(--card);border:1px solid var(--hair);border-radius:var(--r-card);position:relative;overflow:hidden}
+.card-h{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 0}
+.card-h b{font-size:13px;font-weight:600}
+.card-h span{font-size:11px;color:var(--dim)}
+.chips{display:flex;gap:6px}
+.chip{height:24px;padding:0 11px;border-radius:8px;font-size:11.5px;display:inline-flex;align-items:center;
+  background:#212B3D;color:var(--muted);border:1px solid var(--hair)}
+.chip.on{background:linear-gradient(180deg,#5C86E8,#4467C4);color:#fff;border-color:transparent}
+
+/* =====================================================================
+   方向 A · 焦点式
+   ===================================================================== */
+.hero{display:flex;gap:0;height:168px;margin-top:12px;
+  background:linear-gradient(135deg,#1B2537 0%,#161E2C 62%,#141B28 100%)}
+.hero-l{width:326px;padding:18px 0 16px 22px;border-right:1px solid var(--hair);display:flex;flex-direction:column}
+.hero-l .lab{font-size:11.5px;color:var(--muted);letter-spacing:.06em}
+.hero-l .big{font-size:54px;font-weight:600;line-height:1;margin-top:10px;letter-spacing:-.01em}
+.hero-l .delta{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11.5px;color:var(--muted)}
+.hero-l .delta b{color:var(--green);font-weight:600}
+.hero-r{flex:1;min-width:0;padding:16px 18px 12px 20px;display:flex;flex-direction:column}
+.hero-r .top{display:flex;justify-content:space-between;align-items:baseline;font-size:11.5px;color:var(--muted)}
+.hero-r .top b{font-size:12px;color:var(--text);font-weight:600}
+.hero-r .top em{font-style:normal;color:var(--dim)}
+.hero-r .plot{flex:1;min-height:0;margin-top:6px;position:relative}
+.hero-r .axis{display:flex;justify-content:space-between;font-size:10px;color:var(--dim);margin-top:2px}
+.tag{position:absolute;transform:translate(-50%,-100%);background:#22304A;border:1px solid #3A507C;color:#DCE6FA;
+  font-size:10.5px;padding:2px 7px;border-radius:6px;white-space:nowrap}
+
+.slim{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;margin-top:12px}
+.slim .t{background:var(--card);border:1px solid var(--hair);border-radius:var(--r-tile);padding:10px 12px 8px;
+  display:flex;flex-direction:column;min-width:0}
+.slim .t .l{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slim .t .v{font-size:19px;font-weight:600;margin-top:5px;white-space:nowrap}
+.slim .t .s{margin-top:auto;height:16px}
+
+.row2{display:flex;gap:14px;margin-top:12px;flex:1;min-height:0}
+.row2 .card{display:flex;flex-direction:column}
+.ringwrap{flex:1;min-height:0;display:flex;align-items:center;gap:20px;padding:6px 18px 14px}
+.lg{flex:1;min-width:0;display:flex;flex-direction:column;gap:11px}
+.lg .r{display:flex;align-items:center;gap:9px;font-size:12px;white-space:nowrap}
+.lg .r i{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+.lg .r b{font-weight:500}
+.lg .r .v{margin-left:auto;color:var(--text)}
+.lg .r .p{width:46px;text-align:right;color:var(--muted)}
+.lg .r .d{font-size:10.5px;color:var(--dim);padding-left:18px;margin-top:-5px}
+.bars{flex:1;min-height:0;padding:8px 18px 14px;display:flex;flex-direction:column;justify-content:space-between}
+.bar{display:flex;align-items:center;gap:10px;font-size:12px}
+.bar .n{width:38px;color:var(--muted)}
+.bar .track{flex:1;display:block;height:10px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden}
+.bar .fill{display:block;height:100%;border-radius:5px}
+.bar .v{width:52px;text-align:right}
+.bar .p{width:44px;text-align:right;color:var(--muted)}
+
+.ins3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.ins3 .c{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--card);
+  border:1px solid var(--hair);border-radius:var(--r-tile)}
+.ins3 .ic{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:0 0 32px}
+.ins3 .ic svg{width:16px;height:16px}
+.ins3 .c .k{font-size:10.5px;color:var(--muted)}
+.ins3 .c .v{font-size:14.5px;font-weight:600;margin-top:3px}
+.ins3 .c .v em{font-style:normal;font-weight:400;color:var(--muted);font-size:11.5px}
+
+/* =====================================================================
+   方向 B · 图表优先
+   ===================================================================== */
+.hd-b{display:flex;align-items:center;gap:12px}
+.hd-b h2{margin:0;font-size:19px;font-weight:600}
+.hd-b .crumb{font-size:11px}
+.kpi{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin-top:12px}
+.kpi .k{background:var(--card);border:1px solid var(--hair);border-radius:10px;padding:8px 10px 7px;min-width:0}
+.kpi .k .l{font-size:10px;color:var(--muted);display:flex;align-items:center;gap:5px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.kpi .k .l i{width:6px;height:6px;border-radius:50%;flex:0 0 6px}
+.kpi .k .v{font-size:16px;font-weight:600;margin-top:4px;white-space:nowrap}
+.chart{margin-top:12px;flex:1;min-height:0;display:flex;flex-direction:column}
+.chart .body{flex:1;min-height:0;position:relative;padding:10px 18px 0 46px}
+.gridline{position:absolute;left:46px;right:18px;height:1px;background:var(--hair2)}
+.gridline span{position:absolute;left:-40px;top:-7px;font-size:10px;color:var(--dim);width:32px;text-align:right}
+.plot{position:absolute;left:46px;right:18px;top:10px;bottom:26px;display:flex;align-items:flex-end;gap:5px}
+.plot .b{flex:1;border-radius:4px 4px 2px 2px;
+  background:linear-gradient(180deg,rgba(114,155,255,.95),rgba(114,155,255,.28));min-height:2px}
+.plot .b.fut{background:repeating-linear-gradient(135deg,rgba(255,255,255,.07) 0 3px,transparent 3px 6px)}
+.plot .b.peak{background:linear-gradient(180deg,#8FB4FF,rgba(114,155,255,.35))}
+.ghost{position:absolute;left:46px;right:18px;top:10px;bottom:26px;pointer-events:none}
+.xaxis{position:absolute;left:46px;right:18px;bottom:6px;display:flex;gap:5px;
+  font-size:10px;color:var(--dim)}
+.xaxis span{flex:1;text-align:center}
+.legend{display:flex;gap:14px;align-items:center;font-size:11px;color:var(--muted)}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.legend i.dash{background:repeating-linear-gradient(90deg,#8A97AB 0 4px,transparent 4px 7px);height:2px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:12px;height:176px}
+.row3 .card{display:flex;flex-direction:column;min-width:0}
+.row3 .body{flex:1;min-height:0;padding:8px 14px 12px}
+.mini-ring{display:flex;align-items:center;gap:14px;height:100%}
+.mini-ring .lg{gap:8px}
+.mini-ring .lg .r{font-size:11.5px}
+.mini-ring .lg .r .d{display:none}
+.mini-ring .lg .r .p{width:40px}
+.heat{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;height:40px;align-items:end}
+.heat i{border-radius:3px;display:block;width:100%}
+.hx{display:flex;justify-content:space-between;font-size:10px;color:var(--dim);margin-top:5px}
+.stat2{display:flex;gap:16px;margin-top:12px}
+.stat2 div{flex:1}
+.stat2 .k{font-size:10.5px;color:var(--muted)}
+.stat2 .v{font-size:15px;font-weight:600;margin-top:3px}
+.strip{margin-top:10px;display:flex;align-items:center;gap:10px;height:30px;padding:0 14px;
+  background:var(--card);border:1px solid var(--hair);border-radius:10px;font-size:11.5px;color:var(--muted)}
+.strip b{color:var(--text);font-weight:600}
+.strip .dot{width:3px;height:3px;border-radius:50%;background:var(--dim)}
+
+/* =====================================================================
+   方向 C · 质感升级
+   ===================================================================== */
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:14px}
+.tile{height:92px;background:linear-gradient(180deg,#1B2434,#171F2D);border:1px solid var(--hair);
+  border-radius:var(--r-tile);padding:13px 16px 10px;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.tile::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--c);opacity:.75}
+.tile .l{font-size:11.5px;color:var(--muted)}
+.tile .m{display:flex;align-items:flex-end;gap:10px;margin-top:8px}
+.tile .v{font-size:25px;font-weight:600;line-height:1;white-space:nowrap}
+.tile .sp{flex:1;min-width:0;height:26px;margin-bottom:2px}
+.tile .f{display:flex;align-items:center;gap:6px;margin-top:auto;font-size:10.5px;color:var(--dim)}
+.tile .f .d{color:var(--green);font-weight:600}
+.tile .f .d.down{color:var(--orange)}
+.tile .f .d.flat{color:var(--muted)}
+.tile .f span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row2c{display:flex;gap:16px;margin-top:14px;flex:1;min-height:0}
+.row2c .card{display:flex;flex-direction:column}
+.periods{display:flex;gap:4px;padding:0 16px;margin-top:10px}
+.periods .chip{height:23px;padding:0 9px;font-size:11px}
+.ringwrap2{flex:1;min-height:0;display:flex;align-items:center;gap:22px;padding:4px 18px 14px}
+.pills{display:flex;gap:10px;margin-top:12px}
+.pills .p{flex:1;display:flex;align-items:center;gap:9px;height:40px;padding:0 14px;
+  background:var(--card);border:1px solid var(--hair);border-radius:11px;font-size:11.5px;color:var(--muted)}
+.pills .p i{width:7px;height:7px;border-radius:50%;flex:0 0 7px}
+.pills .p b{color:var(--text);font-weight:600}
+.foot{display:flex;align-items:center;justify-content:space-between;margin-top:10px;font-size:11px;color:var(--dim)}
+.btn{height:28px;padding:0 14px;border-radius:9px;background:linear-gradient(180deg,#5C86E8,#4467C4);
+  color:#fff;font-size:11.5px;display:inline-flex;align-items:center;gap:6px}
+</style>
+</head>
+<body class="dir-a">
+
+<div class="toolbar">
+  <h1>总览页 · 视觉方向探索</h1>
+  <div class="seg" id="seg">
+    <button data-d="a" class="on">A 焦点式</button>
+    <button data-d="b">B 图表优先</button>
+    <button data-d="c">C 质感升级</button>
+  </div>
+  <div class="tb-note" id="note"></div>
+</div>
+
+<div class="stage">
+<div class="app">
+
+  <!-- ================= 侧栏（三个方向共用） ================= -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark"><i></i><i></i><i></i><i></i></div>
+      <div><b>键鼠统计</b><span>ACTIVITY MONITOR</span></div>
+    </div>
+    <div class="sec">数据分析</div>
+    <nav class="nav">
+      <a class="on"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="6" height="6" rx="1.6"/><rect x="11" y="3" width="6" height="6" rx="1.6"/><rect x="3" y="11" width="6" height="6" rx="1.6"/><rect x="11" y="11" width="6" height="6" rx="1.6"/></svg>总览</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 14l4-5 3 3 6-8" stroke-linecap="round" stroke-linejoin="round"/></svg>趋势</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2" stroke-linecap="round"/></svg>时间洞察</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 6h12M4 10h12M4 14h8" stroke-linecap="round"/></svg>按键排行</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>应用统计</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5h10M5 9h10M5 13h6" stroke-linecap="round"/></svg>字符内容</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="14" height="12" rx="2"/><path d="M3 9h14M7 3v3M13 3v3" stroke-linecap="round"/></svg>日报</a>
+      <a><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="2.5"/></svg>点击热区</a>
+    </nav>
+    <div class="side-bottom">
+      <div class="sec">外观 · 午夜蓝</div>
+      <div class="dots">
+        <i class="sel" style="background:#729BFF"></i><i style="background:#4BD2A8"></i><i style="background:#4CC9F0"></i>
+        <i style="background:#B19DF8"></i><i style="background:#F1BB6F"></i><i style="background:#FF6B81"></i>
+        <i style="background:#E8A0B8"></i><i style="background:#8FD16A"></i><i style="background:#FF8A5C"></i>
+        <i style="background:#D9B96A"></i><i style="background:#5FA8D3"></i><i style="background:#C9A27E"></i>
+        <i style="background:#7A8CA8"></i>
+      </div>
+      <div class="keys">
+        <div><b>1—9 / ← →</b><span>切换页面</span></div>
+        <div><b>Tab</b><span>选中筛选项</span></div>
+        <div><b>Ctrl+C</b><span>复制明细</span></div>
+        <div><b>Esc</b><span>返回 / 关闭</span></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ================= 主区 ================= -->
+  <main class="main">
+
+    <!-- ======================= A · 焦点式 ======================= -->
+    <section class="dir dir-a">
+      <div class="hd">
+        <div>
+          <div class="crumb">工作空间 / 总览</div>
+          <div class="title"><h2>总览</h2><span class="pill"><i></i>今日 · 累积中</span></div>
+        </div>
+        <div class="stamp"><i></i><span class="num">2026.12.04&nbsp;&nbsp;21:25:07</span></div>
+      </div>
+
+      <div class="card hero">
+        <div class="hero-l">
+          <div class="lab">今日击键</div>
+          <div class="big num">4,700</div>
+          <div class="delta"><b class="num">▲ 12.4%</b><span>较昨日同期 4,182</span></div>
+        </div>
+        <div class="hero-r">
+          <div class="top"><span>24 小时走势 · <b>击键</b></span></div>
+          <div class="plot" id="a-spark"></div>
+          <div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>23</span></div>
+        </div>
+      </div>
+
+      <div class="slim">
+        <div class="t"><div class="l">今日点击</div><div class="v num">820</div><div class="s" data-spark="0"></div></div>
+        <div class="t"><div class="l">今日滚轮</div><div class="v num">215</div><div class="s" data-spark="1"></div></div>
+        <div class="t"><div class="l">鼠标路程</div><div class="v num">8.3 m</div><div class="s" data-spark="2"></div></div>
+        <div class="t"><div class="l">有效使用时长</div><div class="v num">1 时 45 分</div><div class="s" data-spark="3"></div></div>
+        <div class="t"><div class="l">连续使用段</div><div class="v num">2 段</div><div class="s" data-spark="4"></div></div>
+        <div class="t"><div class="l">击键速率 / 分</div><div class="v num">0</div><div class="s" data-spark="5"></div></div>
+        <div class="t"><div class="l">操作速率 APM</div><div class="v num">0</div><div class="s" data-spark="6"></div></div>
+      </div>
+
+      <div class="row2">
+        <div class="card" style="flex:1.06">
+          <div class="card-h"><b>输入构成</b>
+            <div class="chips"><span class="chip">今日 ▾</span><span class="chip on">输入</span><span class="chip">键盘</span></div></div>
+          <div class="ringwrap">
+            <div id="a-ring"></div>
+            <div class="lg" id="a-legend"></div>
+          </div>
+        </div>
+        <div class="card" style="flex:1">
+          <div class="card-h"><b>最常按键 Top 5</b><span>累计 · 37.0 万次</span></div>
+          <div class="bars" id="a-bars"></div>
+        </div>
+      </div>
+
+      <div class="ins3">
+        <div class="c"><div class="ic" style="background:rgba(177,157,248,.14);color:#B19DF8"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="5" width="15" height="10" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M7 12h6" stroke-linecap="round"/></svg></div>
+          <div><div class="k">最常用按键</div><div class="v">空格 <em class="num">20.8%</em></div></div></div>
+        <div class="c"><div class="ic" style="background:rgba(241,187,111,.14);color:#F1BB6F"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 15V9M8 15V5M13 15v-4M18 15V7" stroke-linecap="round"/></svg></div>
+          <div><div class="k">高峰时段</div><div class="v num">16:00–17:00 <em>640 次</em></div></div></div>
+        <div class="c"><div class="ic" style="background:rgba(114,155,255,.14);color:#729BFF"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 15l4-5 3 3 6-8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <div><div class="k">日均击键</div><div class="v num">7,721 <em>今日 −39%</em></div></div></div>
+      </div>
+    </section>
+
+    <!-- ======================= B · 图表优先 ======================= -->
+    <section class="dir dir-b">
+      <div class="hd-b">
+        <h2>总览</h2><span class="pill"><i></i>今日 · 累积中</span>
+        <span style="margin-left:auto"></span>
+        <div class="stamp"><i></i><span class="num">2026.12.04&nbsp;&nbsp;21:25:07</span></div>
+      </div>
+
+      <div class="kpi" id="b-kpi"></div>
+
+      <div class="card chart">
+        <div class="card-h"><b>今日 24 小时击键分布</b>
+          <div class="legend"><span><i style="background:#729BFF"></i>今日</span><span><i class="dash"></i>昨日</span>
+            <span style="color:var(--dim)">峰值 16:00 · 640 次</span></div></div>
+        <div class="body" id="b-chart"></div>
+      </div>
+
+      <div class="row3">
+        <div class="card">
+          <div class="card-h"><b>输入构成</b><span class="num">5,735 次</span></div>
+          <div class="body"><div class="mini-ring"><div id="b-ring"></div><div class="lg" id="b-legend"></div></div></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><b>最常按键 Top 5</b><span>累计</span></div>
+          <div class="body"><div class="bars" id="b-bars" style="padding:2px 0 0"></div></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><b>活跃时段</b><span>2 段 · 1 时 45 分</span></div>
+          <div class="body">
+            <div class="heat" id="b-heat"></div>
+            <div class="hx"><span>0</span><span>6</span><span>12</span><span>18</span><span>23</span></div>
+            <div class="stat2">
+              <div><div class="k">最长连续段</div><div class="v num">1 时 12 分</div></div>
+              <div><div class="k">首次活动</div><div class="v num">06:42</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="strip">
+        <span>洞察</span><span class="dot"></span>
+        <span>最常用按键 <b>空格</b>（20.8%）</span><span class="dot"></span>
+        <span>高峰时段 <b class="num">16:00–17:00</b></span><span class="dot"></span>
+        <span>日均击键 <b class="num">7,721</b></span>
+      </div>
+    </section>
+
+    <!-- ======================= C · 质感升级 ======================= -->
+    <section class="dir dir-c">
+      <div class="hd">
+        <div>
+          <div class="crumb">工作空间 / 总览</div>
+          <div class="title"><h2>总览</h2><span class="pill"><i></i>今日 · 累积中</span></div>
+          <div class="sub">每一次输入，都有迹可循。查看今天的活动与使用习惯。</div>
+        </div>
+        <div class="stamp"><i></i><span class="num">2026.12.04&nbsp;&nbsp;21:25:07</span></div>
+      </div>
+
+      <div class="tiles" id="c-tiles"></div>
+
+      <div class="row2c">
+        <div class="card" style="flex:1.06">
+          <div class="card-h"><b>按键分布</b>
+            <div class="chips"><span class="chip on">输入</span><span class="chip">键盘</span></div></div>
+          <div class="periods">
+            <span class="chip on">今日</span><span class="chip">近7天</span><span class="chip">近30天</span>
+            <span class="chip">本周</span><span class="chip">本月</span><span class="chip">全部</span>
+          </div>
+          <div class="ringwrap2"><div id="c-ring"></div><div class="lg" id="c-legend"></div></div>
+        </div>
+        <div class="card" style="flex:1">
+          <div class="card-h"><b>最常按键 Top 5 · 累计</b><span>仅可用逐日明细</span></div>
+          <div class="bars" id="c-bars"></div>
+        </div>
+      </div>
+
+      <div class="pills">
+        <div class="p"><i style="background:#B19DF8"></i>最常用按键 <b>空格</b>（20.8%）</div>
+        <div class="p"><i style="background:#F1BB6F"></i>高峰时段 <b class="num">16:00–17:00</b></div>
+        <div class="p"><i style="background:#729BFF"></i>日均击键 <b class="num">7,721</b></div>
+      </div>
+
+      <div class="foot">
+        <span>本段 —— 今日峰值 0 APM · 实时击键 0 / 点 0</span>
+        <span class="btn">导出 CSV</span>
+      </div>
+    </section>
+
+  </main>
+</div>
+</div>
+
+<script>
+/* ============================ 样例数据 ============================ */
+const HOUR=[8,3,0,0,0,0,10,62,168,347,420,380,176,254,520,560,640,440,286,224,148,54,0,0];
+const YEST=[6,2,0,0,0,0,8,55,150,300,395,360,190,240,470,585,600,410,300,210,160,40,0,0];
+const INPUT=[
+  {n:'点击',v:820,c:'#729BFF',d:'左 656 · 右 139 · 中 20 · 侧 5'},
+  {n:'滚轮',v:215,c:'#4BD2A8',d:''},
+  {n:'击键',v:4700,c:'#F1BB6F',d:''}];
+const TOP=[
+  {n:'空格',v:'7.7万',p:20.8,c:'#B19DF8'},
+  {n:'E',v:'5.8万',p:15.7,c:'#729BFF'},
+  {n:'A',v:'4.6万',p:12.4,c:'#F1BB6F'},
+  {n:'S',v:'3.9万',p:10.5,c:'#4BD2A8'},
+  {n:'T',v:'3.3万',p:8.9,c:'#FF6B81'}];
+const TOTAL=INPUT.reduce((a,b)=>a+b.v,0);
+const fmt=n=>n.toLocaleString('en-US');
+
+/* ============================ 工具 ============================ */
+let uid=0;
+function spark(host,w,h,data,color,peak){
+  const max=Math.max(...data)||1, step=w/(data.length-1);
+  const pts=data.map((v,i)=>[i*step, h-1.5-(v/max)*(h-5)]);
+  const line=pts.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ');
+  const id='sg'+(uid++);
+  let html='<svg width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'">'+
+    '<defs><linearGradient id="'+id+'" x1="0" y1="0" x2="0" y2="1">'+
+    '<stop offset="0" stop-color="'+color+'" stop-opacity=".42"/>'+
+    '<stop offset="1" stop-color="'+color+'" stop-opacity="0"/></linearGradient></defs>'+
+    '<polygon points="0,'+h+' '+line+' '+w+','+h+'" fill="url(#'+id+')"/>'+
+    '<polyline points="'+line+'" fill="none" stroke="'+color+'" stroke-width="1.6" '+
+    'stroke-linejoin="round" stroke-linecap="round"/>';
+  if(peak!=null){
+    const p=pts[peak];
+    html+='<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.2" fill="'+color+'" stroke="#0F141E" stroke-width="1.6"/>';
+  }
+  host.innerHTML=html+'</svg>';
+}
+
+function ring(host,size,r,stroke,segs,center,opts){
+  opts=opts||{};
+  const C=2*Math.PI*r, gap=opts.gap==null?2.6:opts.gap, cx=size/2, cy=size/2;
+  let off=0, body='';
+  segs.forEach(s=>{
+    const len=Math.max(0.5,C*s.v/TOTAL-gap);
+    body+='<circle cx="'+cx+'" cy="'+cy+'" r="'+r+'" fill="none" stroke="'+s.c+'" stroke-width="'+stroke+
+      '" stroke-dasharray="'+len.toFixed(2)+' '+C.toFixed(2)+'" stroke-dashoffset="'+(-off).toFixed(2)+
+      '" transform="rotate(-90 '+cx+' '+cy+')"/>';
+    if(opts.labels){
+      const mid=off+C*s.v/TOTAL/2, a=mid/C*2*Math.PI-Math.PI/2;
+      const lx=cx+Math.cos(a)*r, ly=cy+Math.sin(a)*r;
+      if(s.v/TOTAL>0.09)
+        body+='<text x="'+lx.toFixed(1)+'" y="'+(ly+3.5).toFixed(1)+'" text-anchor="middle" font-size="10.5" '+
+          'fill="#0B1018" font-weight="600" font-family="Segoe UI">'+Math.round(s.v/TOTAL*100)+'%</text>';
+    }
+    off+=C*s.v/TOTAL;
+  });
+  host.innerHTML='<svg width="'+size+'" height="'+size+'" viewBox="0 0 '+size+' '+size+'">'+
+    '<circle cx="'+cx+'" cy="'+cy+'" r="'+r+'" fill="none" stroke="rgba(255,255,255,.05)" stroke-width="'+stroke+'"/>'+
+    body+
+    '<text x="'+cx+'" y="'+(cy+2)+'" text-anchor="middle" font-size="'+center.size+'" font-weight="600" '+
+    'fill="#E9EDF6" font-family="Segoe UI">'+center.main+'</text>'+
+    '<text x="'+cx+'" y="'+(cy+center.size*0.95+4)+'" text-anchor="middle" font-size="11" fill="#A0ABBC">'+center.sub+'</text>'+
+    '</svg>';
+}
+
+function legend(host,segs,showDetail){
+  host.innerHTML=segs.map(s=>
+    '<div class="r"><i style="background:'+s.c+'"></i><b>'+s.n+'</b>'+
+    '<span class="v num">'+fmt(s.v)+'</span><span class="p num">'+(s.v/TOTAL*100).toFixed(1)+'%</span></div>'+
+    (showDetail&&s.d?'<div class="r d">'+s.d+'</div>':'')).join('');
+}
+
+function bars(host,rows,maxP){
+  host.innerHTML=rows.map(r=>
+    '<div class="bar"><span class="n">'+r.n+'</span>'+
+    '<span class="track"><span class="fill" style="width:'+(r.p/maxP*100).toFixed(1)+'%;background:'+r.c+'"></span></span>'+
+    '<span class="v num">'+r.v+'</span><span class="p num">'+r.p.toFixed(1)+'%</span></div>').join('');
+}
+
+/* ============================ A ============================ */
+(function(){
+  const host=document.getElementById('a-spark');
+  const w=host.clientWidth||520,h=host.clientHeight||96;
+  spark(host,w,h,HOUR,'#729BFF',16);
+  const tag=document.createElement('div');
+  tag.className='tag num';tag.textContent='16:00 · 640';
+  const max=Math.max(...HOUR), step=w/(HOUR.length-1);
+  tag.style.left=(16*step)+'px';tag.style.top=(h-1.5-(640/max)*(h-5)-8)+'px';
+  host.style.position='relative';host.appendChild(tag);
+
+  const mini=[[0,0,0,0,0,0,10,40,96,140,152,138,70,96,180,210,196,150,120,90,60,24,0,0],
+    [0,0,0,0,0,0,4,18,40,62,70,58,24,40,84,96,88,70,56,40,26,10,0,0],
+    [0,0,0,0,0,0,.1,.6,1.4,2.1,2.4,2.2,1.1,1.6,3.0,3.4,3.1,2.4,1.9,1.4,.9,.3,0,0],
+    [0,0,0,0,0,0,2,12,20,24,26,24,14,20,28,30,28,24,20,16,10,4,0,0],
+    [0,0,0,0,0,0,0,1,1,1,1,1,0,0,1,1,1,1,1,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]];
+  const cols=['#729BFF','#4BD2A8','#F1BB6F','#B19DF8','#4BD2A8','#4CC9F0','#FF6B81'];
+  document.querySelectorAll('#a-spark-host,[data-spark]').forEach(el=>{
+    const i=+el.dataset.spark;
+    if(mini[i].every(v=>v===0)){
+      el.innerHTML='<svg width="100%" height="16"><line x1="0" y1="13" x2="100%" y2="13" stroke="'+cols[i]+
+        '" stroke-opacity=".45" stroke-width="1.5" stroke-dasharray="3 4"/></svg>';
+    }else{
+      spark(el,el.clientWidth||100,16,mini[i],cols[i]);
+    }
+  });
+
+  ring(document.getElementById('a-ring'),196,76,22,INPUT,{main:fmt(TOTAL),sub:'次输入',size:28});
+  legend(document.getElementById('a-legend'),INPUT,true);
+  bars(document.getElementById('a-bars'),TOP,22);
+})();
+
+/* ============================ B ============================ */
+(function(){
+  const kpi=[
+    ['今日击键','4,700','#729BFF'],['今日点击','820','#4BD2A8'],['今日滚轮','215','#F1BB6F'],
+    ['鼠标路程','8.3 m','#B19DF8'],['有效使用时长','1 时 45 分','#4BD2A8'],['连续使用段','2 段','#729BFF'],
+    ['击键速率','0 /分','#4CC9F0'],['操作速率 APM','0','#FF6B81']];
+  document.getElementById('b-kpi').innerHTML=kpi.map(k=>
+    '<div class="k"><div class="l"><i style="background:'+k[2]+'"></i>'+k[0]+'</div>'+
+    '<div class="v num">'+k[1]+'</div></div>').join('');
+
+  const body=document.getElementById('b-chart');
+  const max=Math.max(...HOUR,...YEST);
+  const plot=document.createElement('div');plot.className='plot';
+  plot.innerHTML=HOUR.map((v,i)=>{
+    const cls=i>21?'fut':(i===16?'peak':'');
+    return '<div class="b '+cls+'" style="height:'+(v?Math.max(3,v/max*100):0).toFixed(1)+'%"></div>';
+  }).join('');
+  const gl=document.createElement('div');
+  [0,.5,1].forEach(f=>{
+    const d=document.createElement('div');d.className='gridline';
+    d.style.top=(10+f*0)+'px';d.style.bottom='auto';
+    d.style.top='calc(10px + (100% - 36px) * '+f+')';
+    d.innerHTML='<span class="num">'+Math.round(max*(1-f))+'</span>';
+    gl.appendChild(d);
+  });
+  const ghost=document.createElement('div');ghost.className='ghost';
+  const gw=1000,gh=180;
+  const pts=YEST.map((v,i)=>((i+0.5)/24*gw).toFixed(1)+','+(gh-(v/max)*gh).toFixed(1)).join(' ');
+  ghost.innerHTML='<svg width="100%" height="100%" viewBox="0 0 '+gw+' '+gh+'" preserveAspectRatio="none">'+
+    '<polyline points="'+pts+'" fill="none" stroke="#8A97AB" stroke-width="1.5" stroke-dasharray="5 5" '+
+    'vector-effect="non-scaling-stroke"/></svg>';
+  const xa=document.createElement('div');xa.className='xaxis';
+  xa.innerHTML=HOUR.map((v,i)=>'<span class="num">'+([0,6,12,18,23].includes(i)?i:'')+'</span>').join('');
+  body.appendChild(gl);body.appendChild(plot);body.appendChild(ghost);body.appendChild(xa);
+
+  ring(document.getElementById('b-ring'),104,39,14,INPUT,{main:fmt(TOTAL),sub:'次输入',size:15});
+  legend(document.getElementById('b-legend'),INPUT,false);
+  bars(document.getElementById('b-bars'),TOP,22);
+
+  const hm=Math.max(...HOUR);
+  document.getElementById('b-heat').innerHTML=HOUR.map(v=>{
+    const o=v?0.14+0.86*(v/hm):0.05;
+    return '<i style="height:'+(v?Math.max(22,v/hm*100):14).toFixed(0)+'%;background:rgba(75,210,168,'+o.toFixed(2)+')"></i>';
+  }).join('');
+})();
+
+/* ============================ C ============================ */
+(function(){
+  const tiles=[
+    {l:'今日击键',v:'4,700',c:'#729BFF',d:'+12.4%',dc:'',f:'较昨日同期',sp:HOUR},
+    {l:'今日点击',v:'820',c:'#4BD2A8',d:'+4.1%',dc:'',f:'较昨日同期',sp:[0,0,0,0,0,0,10,40,96,140,152,138,70,96,180,210,196,150,120,90,60,24,0,0]},
+    {l:'今日滚轮',v:'215',c:'#F1BB6F',d:'−6.3%',dc:'down',f:'较昨日同期',sp:[0,0,0,0,0,0,4,18,40,62,70,58,24,40,84,96,88,70,56,40,26,10,0,0]},
+    {l:'鼠标路程（估算）',v:'8.3 m',c:'#B19DF8',d:'+2.0 m',dc:'',f:'较昨日同期',sp:[0,0,0,0,0,0,.1,.6,1.4,2.1,2.4,2.2,1.1,1.6,3,3.4,3.1,2.4,1.9,1.4,.9,.3,0,0]},
+    {l:'有效使用时长',v:'1 时 45 分',c:'#4BD2A8',d:'持平',dc:'flat',f:'昨日 1 时 45 分',sp:[0,0,0,0,0,0,2,12,20,24,26,24,14,20,28,30,28,24,20,16,10,4,0,0]},
+    {l:'连续使用段',v:'2 段',c:'#729BFF',d:'最长 1 时 12 分',dc:'flat',f:'今日',sp:[0,0,0,0,0,0,0,1,1,1,1,1,0,0,1,1,1,1,1,0,0,0,0,0]},
+    {l:'击键速率 / 分',v:'0',c:'#4CC9F0',d:'近 5 分钟',dc:'flat',f:'60 秒滚动值',sp:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},
+    {l:'操作速率 APM',v:'0',c:'#FF6B81',d:'近 5 分钟',dc:'flat',f:'60 秒滚动值',sp:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}];
+  const host=document.getElementById('c-tiles');
+  host.innerHTML=tiles.map((t,i)=>
+    '<div class="tile" style="--c:'+t.c+'"><div class="l">'+t.l+'</div>'+
+    '<div class="m"><div class="v num">'+t.v+'</div><div class="sp" id="c-sp'+i+'"></div></div>'+
+    '<div class="f"><span class="d '+t.dc+' num">'+t.d+'</span><span>'+t.f+'</span></div></div>').join('');
+  tiles.forEach((t,i)=>{
+    const el=document.getElementById('c-sp'+i);
+    if(t.sp.every(v=>v===0)){
+      el.innerHTML='<svg width="100%" height="26"><line x1="0" y1="21" x2="100%" y2="21" stroke="'+t.c+
+        '" stroke-opacity=".45" stroke-width="1.6" stroke-dasharray="3 4"/></svg>';
+    }else{
+      spark(el,el.clientWidth||90,26,t.sp,t.c,i===0?16:null);
+    }
+  });
+
+  ring(document.getElementById('c-ring'),172,64,20,INPUT,{main:fmt(TOTAL),sub:'次输入',size:24},{labels:true,gap:3});
+  legend(document.getElementById('c-legend'),INPUT,true);
+  bars(document.getElementById('c-bars'),TOP,22);
+})();
+
+/* ============================ 切换 ============================ */
+const NOTES={
+ a:'<b>A 焦点式</b> — 先让一个数被看见：今日击键做主角并带 24h 走势，其余 7 项降级为一行小卡，洞察升级为三张卡片。',
+ b:'<b>B 图表优先</b> — 数字退成一条窄带，把版面让给 24 小时分布（今日 vs 昨日），下面三张卡各答一个问题。',
+ c:'<b>C 质感升级</b> — 结构不动，统一字号/间距/圆角/渐变，把 P50/P90 这类口径换成「较昨日」，环上加百分比。'};
+function setDir(d){
+  document.body.className=(document.body.className.replace(/dir-[abc]/g,'').trim()+' dir-'+d).trim();
+  document.querySelectorAll('#seg button').forEach(b=>b.classList.toggle('on',b.dataset.d===d));
+  document.getElementById('note').innerHTML=NOTES[d];
+  window.dispatchEvent(new Event('resize'));
+}
+document.getElementById('seg').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(b) setDir(b.dataset.d);
+});
+const h=location.hash.replace('#','');
+setDir(['a','b','c'].includes(h)?h:'a');
+if(location.search.indexOf('shot')>=0) document.body.classList.add('shot');
+</script>
+</body>
+</html>

@@ -91,7 +91,8 @@ namespace KeyMouseStats
             usage.ProgramBytes = FileBytes(exePath);
             usage.CoreBytes = FileBytes(Path.Combine(dataDirectory, "stats.txt"))
                 + MonthlyBytes(dataDirectory)
-                + BookkeepingBytes(dataDirectory);
+                + BookkeepingBytes(dataDirectory)
+                + FolderBytes(Path.Combine(dataDirectory, "battery"));
             usage.BackupBytes = FileBytes(Path.Combine(dataDirectory, "stats.txt.bak"))
                 + FolderBytes(Path.Combine(dataDirectory, "backup"))
                 + FolderBytes(Path.Combine(dataDirectory, "backup_v2"));
@@ -334,7 +335,8 @@ namespace KeyMouseStats
                     + MonthlyBytes(dataDirectory, cutoff)
                     + FolderBytesBefore(Path.Combine(dataDirectory, "backup_v2"), cutoff)
                     + FolderBytesBefore(Path.Combine(dataDirectory, "themes"), cutoff)
-                    + FolderBytesBefore(Path.Combine(dataDirectory, "日报"), cutoff);
+                    + FolderBytesBefore(Path.Combine(dataDirectory, "日报"), cutoff)
+                    + FolderBytesBefore(Path.Combine(dataDirectory, "battery"), cutoff);
                 return true;
             }
             catch (Exception) { return false; }

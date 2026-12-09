@@ -33,6 +33,7 @@ text-input-demo/
 
 # 本地数据恢复留档与一次性调试产物(不进仓库)
 /_recovery/
+/_fixtures/
 /.tmp-*/
 /_head_*.cs
 /_fixed_*.cs

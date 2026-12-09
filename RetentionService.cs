@@ -95,7 +95,8 @@ namespace KeyMouseStats
                 result.Segments[i].Days = days[i];
                 scaledDetail += result.Segments[i].Bytes;
             }
-            long baseBytes = (detailFiles > 0 ? Math.Max(0, detailFiles - scaledDetail) : 0) + ledger + history;
+            long baseBytes = (detailFiles > 0 ? Math.Max(0, detailFiles - scaledDetail) : 0) + ledger + history
+                + StorageUsage.FolderBytes(Path.Combine(directory, "battery"));
             result.Segments[4].Bytes = baseBytes;
 
             result.BackupBytes = StorageUsage.FileBytes(Path.Combine(directory, "stats.txt.bak"))

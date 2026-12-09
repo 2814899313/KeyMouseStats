@@ -58,6 +58,7 @@ internal static class MouseWearMultiTests
         Legacy();
         Days();
         Seeding();
+        Distances();
         Console.WriteLine("MouseWearMultiTests: " + _checks + " 项断言通过");
     }
 
@@ -191,5 +192,30 @@ internal static class MouseWearMultiTests
     private static void PeripheralPrewearSeed(List<DayRecord> history, Counters total)
     {
         PeripheralMouseWear.EnsureSeeded(history, total);
+    }
+    private static void Distances()
+    {
+        PeripheralMouseWear.BeginLoad();
+        MouseProfile first = Add("mouse:distance1", "家里", 100, 100, 0x451);
+        MouseProfile second = Add("mouse:distance2", "公司", 100, 100, 0x452);
+        Check(first.TotalMoveMeters == -1, "旧鼠标档案的距离标为未记录");
+        first.AddMovement(0.0254); first.AddMovement(2.5); second.AddMovement(10);
+        Check(Math.Abs(first.TotalMoveMeters - 2.5254) < 0.000001 && second.TotalMoveMeters == 10, "每只鼠标独立累计距离且保留精度");
+        first.AddMovement(double.NaN); first.AddMovement(double.PositiveInfinity); first.AddMovement(-1);
+        Check(Math.Abs(first.TotalMoveMeters - 2.5254) < 0.000001, "无效位移不污染距离");
+        MouseProfile restored = MouseProfile.DecodeHeader(first.EncodeHeader());
+        Check(Math.Abs(restored.TotalMoveMeters - 2.5254) < 0.000001, "鼠标距离随档案往返保存");
+        string current = first.EncodeHeader();
+        restored = MouseProfile.DecodeHeader(current.Substring(0, current.LastIndexOf('|')));
+        Check(restored.TotalMoveMeters == -1, "兼容十二字段旧档案且不伪造距离");
+        MouseProfile pending = PeripheralMouseWear.CreatePendingProfile(new IntPtr(0x453)); pending.AddMovement(0.5);
+        MouseProfile merged = PeripheralMouseWear.ResolvePending(pending, new MouseIdentity {
+            Id = first.Id, InstanceKey = first.InstanceKey, HardwareKey = first.HardwareKey, FriendlyName = "家里" });
+        Check(merged == first && Math.Abs(first.TotalMoveMeters - 3.0254) < 0.000001, "设备身份解析后保留待识别阶段的距离");
+        PeripheralMouseWear.ResolvePending(pending, new MouseIdentity {
+            Id = first.Id, InstanceKey = first.InstanceKey, HardwareKey = first.HardwareKey, FriendlyName = "家里" });
+        Check(Math.Abs(first.TotalMoveMeters - 3.0254) < 0.000001, "重复身份回调不会重复归并移动距离");
+        PeripheralMouseWear.Reset(first.Id, DateTime.Today);
+        Check(first.TotalMoveMeters == -1 && second.TotalMoveMeters == 10, "重置单只鼠标距离不影响其它鼠标");
     }
 }

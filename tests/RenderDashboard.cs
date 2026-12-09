@@ -584,6 +584,29 @@ internal static class RenderDashboard
             tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 2));
             for (int v = 0; v < Dashboard.RhythmViewCount; v++) { Set(form, "_hourView", v); Render(form, "insights-empty-" + v, 1f); }
             Set(form, "_hourView", Dashboard.RhythmViewHours);
+            // 读取失败横幅与胶囊按下态在正常渲染里永远不会出现,不加用例就没人看得见它们长什么样。
+            tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 0));
+            Store.LoadFailed = true;
+            Render(form, "load-failed", 1f);
+            Store.LoadFailed = false;
+            tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 1));
+            Render(form, "chip-pressed-base", 1f);   // 先画一帧,命中矩形才会登记
+            PressChip(form, 90);
+            Render(form, "chip-pressed", 1f);
+            ReleasePress(form);
+            Set(form, "_pressedTab", 2);
+            Render(form, "tab-pressed", 1f);
+            Set(form, "_pressedTab", -1);
+            Store.ThemeId = 1;
+            Render(form, "chip-pressed-light-base", 1f);
+            PressChip(form, 90);
+            Render(form, "chip-pressed-light", 1f);
+            ReleasePress(form);
+            tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 0));
+            Store.LoadFailed = true;
+            Render(form, "load-failed-light", 1f);
+            Store.LoadFailed = false;
+            Store.ThemeId = 0;
             // Native smoke check against a hidden test window; no input hooks or persisted user data.
             ActivityMonitor.Register(form.Handle);
             ActivityMonitor.Tick();
@@ -596,6 +619,30 @@ internal static class RenderDashboard
         Console.WriteLine("Rendered " + NavigationOrder.Length + " navigation pages across " + ArtTheme.All.Length
             + " themes at 100% and 150%; theme assets, settled footers, empty states and interaction checks passed.");
     }
+    /// <summary>把某个 chip 置为按下态:坐标从当前帧的 _chips / _chipIds 反查,不硬编码像素。</summary>
+    private static void PressChip(Dashboard form, int id)
+    {
+        IList chips = (IList)typeof(Dashboard).GetField("_chips", Private).GetValue(form);
+        IList ids = (IList)typeof(Dashboard).GetField("_chipIds", Private).GetValue(form);
+        for (int i = 0; i < ids.Count && i < chips.Count; i++)
+        {
+            if (Convert.ToInt32(ids[i]) != id) continue;
+            RectangleF rect = (RectangleF)chips[i];
+            Set(form, "_pressing", true);
+            Set(form, "_pressId", id);
+            Set(form, "_pressPoint", new PointF(rect.X + rect.Width / 2f, rect.Y + rect.Height / 2f));
+            return;
+        }
+        throw new Exception("Chip " + id + " is not registered on the current page");
+    }
+
+    private static void ReleasePress(Dashboard form)
+    {
+        Set(form, "_pressing", false);
+        Set(form, "_pressId", -1);
+        Set(form, "_pressPoint", PointF.Empty);
+    }
+
     /// <summary>点击当前帧注册的 chip:坐标从 _chips / _chipIds 反查,不硬编码像素。</summary>
     private static void ClickChip(Dashboard form, int id)
     {

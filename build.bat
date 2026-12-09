@@ -30,7 +30,7 @@ pushd "%~dp0"
     /win32manifest:"app.manifest" ^
     /win32icon:"assets\app-icon.ico" ^
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
-    /out:"%OUTPUT%" @"hanzi-sources.rsp" @"medal-sources.rsp" ^
+    /out:"%OUTPUT%" @"hanzi-sources.rsp" @"medal-sources.rsp" @"battery-sources.rsp" ^
     @"theme-extra-resources.rsp" ^
     /resource:"assets\native\x64\e_sqlite3.dll",KmsNativeX64 ^
     /resource:"assets\native\x86\e_sqlite3.dll",KmsNativeX86 ^

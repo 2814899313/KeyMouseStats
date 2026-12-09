@@ -97,6 +97,7 @@ internal static class AppsRender
                 day.Date = DateTime.Today.AddDays(-back);
                 day.ActiveSeconds = 2400;
                 day.AppObservedSeconds = 7200;
+                day.AppSwitches = 38 + (6 - back) * 11 + (back % 3) * 17;
                 double factor = 0.75 + (6 - back) * 0.04;
                 foreach (object[] app in apps)
                 {
@@ -173,6 +174,16 @@ internal static class AppsRender
                 SetField(form, "_mouse", new Point(-100, -100));
                 Render(form, "apps-hours-150", 1.5f);
 
+                // 点击回归:「切换」胶囊的 id 81 同样在 Dashboard 的 id<70 闸门之外,必须单独放行。
+                ClickChip(form, 81);
+                if ((int)GetField(form, "_appView") != 4) throw new Exception("点击「切换」没有切到视图 4");
+                SetField(form, "_appView", 4);
+                Render(form, "apps-switches", 1f);
+                SetField(form, "_mouse", new Point(746, 500));
+                Render(form, "apps-switches-hover", 1f);
+                SetField(form, "_mouse", new Point(-100, -100));
+                Render(form, "apps-switches-150", 1.5f);
+
                 // 空状态:清空后画 APM 与占比。
                 Store.History.Clear();
                 Store.Total = new Counters();
@@ -183,6 +194,8 @@ internal static class AppsRender
                 Render(form, "apps-share-empty", 1f);
                 SetField(form, "_appView", 3);
                 Render(form, "apps-hours-empty", 1f);
+                SetField(form, "_appView", 4);
+                Render(form, "apps-switches-empty", 1f);
 
                 typeof(Dashboard).GetMethod("OnFormClosed", Private).Invoke(form, new object[] { new FormClosedEventArgs(CloseReason.None) });
             }
