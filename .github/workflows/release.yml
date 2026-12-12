@@ -6,14 +6,26 @@ on:
       - 'v3.*'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate metadata and compose release notes
+        shell: pwsh
+        run: ./tools/prepare-release.ps1 -Tag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY
 
       # Never publish a tag whose tests fail.
       - name: Run logic tests
@@ -34,8 +46,8 @@ jobs:
       - name: Verify the tag matches the built version
         shell: powershell
         run: |
-          $tag = "${{ github.ref_name }}"
-          $expected = $tag.TrimStart('v') + ".0"
+          $tag = $env:RELEASE_TAG
+          $expected = $tag.Substring(1) + ".0"
           $full = (Get-Item KeyMouseStats.exe).VersionInfo.FileVersion
           $clean = (Get-Item KeyMouseStats.Clean.exe).VersionInfo.FileVersion
           if ($full -ne $expected) { throw "KeyMouseStats.exe reports $full but tag $tag expects $expected." }
@@ -50,14 +62,14 @@ jobs:
           $assembly = [Reflection.Assembly]::LoadFile($file.FullName)
           if ($assembly.GetManifestResourceNames().Count -ne 0) { throw "Clean edition contains embedded managed resources." }
 
-      # docs/releases/<tag>.md is the release note; fall back to a one-line body
-      # so a missing note never blocks a release.
-      - name: Compose release notes
-        shell: powershell
+      - name: Write executable checksums
+        shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          $note = "docs/releases/$tag.md"
-          if (Test-Path $note) { Copy-Item $note release-body.md } else { "KeyMouseStats $tag" | Set-Content -Encoding UTF8 release-body.md }
+          $lines = foreach ($name in @('KeyMouseStats.exe', 'KeyMouseStats.Clean.exe')) {
+            $hash = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $lines | Set-Content -Encoding ascii artifacts/release/SHA256SUMS.txt
 
       # Uses the gh CLI that ships with the runner and the built-in token,
       # so the project keeps its no-third-party-dependency habit.
@@ -65,4 +77,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" KeyMouseStats.exe KeyMouseStats.Clean.exe --title "KeyMouseStats ${{ github.ref_name }}" --notes-file release-body.md --latest
+        run: |
+          gh release create $env:RELEASE_TAG `
+            "KeyMouseStats.exe#完整版" "KeyMouseStats.Clean.exe#清爽版" `
+            "artifacts/release/SHA256SUMS.txt#SHA-256 校验" `
+            --verify-tag --title "KeyMouseStats $env:RELEASE_TAG" `
+            --notes-file artifacts/release/release-body.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

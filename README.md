@@ -14,8 +14,9 @@
 <p align="center">
   <a href="https://github.com/2814899313/KeyMouseStats/releases/latest/download/KeyMouseStats.exe">下载完整版</a>
   · <a href="https://github.com/2814899313/KeyMouseStats/releases/latest/download/KeyMouseStats.Clean.exe">下载清爽版</a>
+  · <a href="docs/releases/README.md">版本与下载说明</a>
   · <a href="CHANGELOG.md">更新日志</a>
-  · <a href="docs/">文档</a>
+  · <a href="docs/README.md">文档</a>
   · <a href="https://github.com/2814899313/KeyMouseStats/issues">问题反馈</a>
 </p>
 
@@ -63,10 +64,14 @@ KeyMouseStats 是一个单文件 Windows 桌面程序，用来自动记录键盘
 
 | 版本 | 体积 | 说明 |
 |---|---|---|
-| `KeyMouseStats.exe` | 约 45 MB | 完整版，包含 13 套主题的全部美术资源 |
-| `KeyMouseStats.Clean.exe` | 约 0.7 MB | 清爽版，统计功能相同，不含美术资源，体积最小 |
+| `KeyMouseStats.exe` | 约 50 MB | 推荐。完整版，包含 13 套主题的美术资源与 SQLite 事件分析 |
+| `KeyMouseStats.Clean.exe` | 小于 2 MiB | 清爽版，保留基础键鼠统计，不内嵌美术资源与 SQLite 事件库 |
 
-程序是单文件绿色软件：放到任意可写目录运行即可，无需安装，也不会写入注册表以外的系统位置（开机自启为可选项，默认关闭）。
+`Source code (zip / tar.gz)` 是 GitHub 自动打包的源码，用于开发，不能直接运行。文件大小随版本变化，以下载页为准。
+
+程序是单文件绿色软件，放到可写目录运行即可，无需安装。升级时先退出旧程序，再替换所用版本的 EXE；统计数据保留在用户数据目录。
+
+仓库源码可能领先于正式下载版，尚未发布的改动会在 [更新日志](CHANGELOG.md#未发布) 单列。[下载与版本索引](docs/releases/README.md) 区分正式版、V4 预发布和未独立发布的源码记录。
 
 ## 使用
 
@@ -119,7 +124,7 @@ test.bat --logic-only :: 只跑逻辑测试，供 CI 使用
 
 V3 发布前可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\v3-preflight.ps1`：在独立临时副本构建两种版本并运行逻辑测试，生成日志与人工验收记录。可选渲染/基准、输出目录和真实 DPI / 多屏 / 长测要求见 [V3 发布前验收](docs/planning/v3-release-acceptance.md)。
 
-版本号只有一个来源：`Version.cs` 中的 `BuildInfo.Version` / `BuildInfo.FileVersion`；每次发布同时更新 `CHANGELOG.md` 与 `docs/releases/v<版本>.md`。标签与程序集版本不一致时，Release 工作流会拒绝发布。
+版本号只有一个来源：`Version.cs` 中的 `BuildInfo.Version` / `BuildInfo.FileVersion`。日常改动记录在 Changelog 的「未发布」部分，正式发布时整理为一个版本；发布说明从这份摘要生成。版本、标签、Changelog 或技术说明不一致时，Release 工作流会拒绝发布。流程见 [发布指南](docs/releasing.md)。
 
 ## 项目结构
 
@@ -129,27 +134,29 @@ KeyMouseStats/
 ├─ assets/              主题与图标资源（构建时嵌入 EXE）
 ├─ tests/               逻辑测试与预览渲染脚本
 ├─ docs/
-│  ├─ releases/         每个版本的发布说明
+│  ├─ releases/         下载与版本索引、各版本技术说明
 │  ├─ screenshots/      README 与文档用截图
-│  ├─ research/         设计研究
+│  ├─ history/          历史开发记录、界面研究与阶段验收
 │  ├─ planning/         开发计划与待办
 │  ├─ examples/         输出示例
 │  ├─ statistics.md     统计口径
 │  ├─ text-content.md   字符内容页说明
 │  └─ theme-resources.md 主题资源约定
-├─ tools/               构建辅助脚本
+├─ design/              交互设计原型
+├─ rime/                可选的 Rime 上屏记录插件
+├─ tools/               构建、发布与诊断脚本
 ├─ build.bat / build-clean.bat / test.bat
 └─ .github/workflows/   构建与发布 CI
 ```
 
 ## 文档
 
-- [更新日志](CHANGELOG.md) · [各版本发布说明](docs/releases/)
+- [更新日志](CHANGELOG.md) · [下载与版本索引](docs/releases/README.md)
 - [文档索引](docs/README.md)
 - [统计口径](docs/statistics.md)
 - [字符内容统计](docs/text-content.md)
 - [主题资源扩展](docs/theme-resources.md)
-- [参与开发](CONTRIBUTING.md) · [安全与隐私](SECURITY.md)
+- [参与开发](CONTRIBUTING.md) · [发布指南](docs/releasing.md) · [安全与隐私](SECURITY.md)
 
 ## 参与
 

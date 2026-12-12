@@ -15,22 +15,19 @@
 
 ## 版本号
 
-版本号只有一个来源:`Version.cs` 里的 `BuildInfo.Version` 与 `BuildInfo.FileVersion`。**每次交付都要动它**,不要攒着一起改:
+版本号只有一个来源：`Version.cs` 里的 `BuildInfo.Version` 与 `BuildInfo.FileVersion`。日常提交把用户可见的改动追加到 `CHANGELOG.md` 的「未发布」部分，准备正式发布时再确定版本号。
 
 | 改动 | 升哪一位 | 例子 |
 |---|---|---|
-| 新统计项、修 bug、调界面 | 补丁位 | 2.0.0 → 2.0.1 |
-| 架构或使用方式变了 | 次版本位 | 2.0 → 2.1 |
+| 修 bug、兼容性修复、界面微调 | 补丁位 | 3.7.1 → 3.7.2 |
+| 新增兼容功能、显著扩展能力 | 次版本位 | 3.7 → 3.8 |
 | 不兼容的大改 | 主版本位 | 2.x → 3.0 |
 
-同时要补两处:**`CHANGELOG.md` 顶部新增一节**(编号与版本号一致)、**`docs/releases/` 下新建同版本号说明**。三处不一致时,发布工作流会因为 tag 与 `FileVersion` 对不上而中止。
+`CHANGELOG.md` 记录用户可感知的摘要；`docs/releases/v<版本>.md` 保存升级限制、实现细节和验证信息。不要把每次源码提交都当成一次正式发布，历史阶段记录与下载版的对应关系见 [版本索引](docs/releases/README.md)。
 
 ## 发布
 
-1. 按上面的规则升 `Version.cs`,补 `CHANGELOG.md` 与 `docs/releases/v<版本>.md`,提交到 `main`。
-2. 打标签并推送:`git tag v2.0.1 && git push origin v2.0.1`。
-3. `Release` 工作流会构建完整版与清爽版、校验标签与程序集版本一致、校验清爽版体积与资源,然后自动创建 GitHub Release 并附上两个 EXE。
-4. 标签与程序集版本不一致时发布会被中止,不会产生半个版本的产物。
+按 [发布指南](docs/releasing.md) 整理未发布摘要、版本号、技术说明与版本索引。`tools/prepare-release.ps1 -Preview` 可在本地预览即将生成的发布页；正式标签要求已有带日期的版本摘要，缺少说明会阻止发布。
 
-README 的下载链接指向 `releases/latest`，因此发布完成后无需再改文档。
+Release 工作流先验证元数据，再运行逻辑测试、构建两种版本并验证程序集，最后上传两个 EXE 和 `SHA256SUMS.txt`。普通 Windows build 产物以 `KeyMouseStats-ci-<提交>` 命名，供开发验证；用户下载统一使用 GitHub Releases。
 

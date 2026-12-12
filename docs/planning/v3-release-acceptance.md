@@ -88,4 +88,4 @@ PowerShell 参数绑定错误发生在脚本开始前，由 PowerShell 返回非
 
 现有 [phase5-soak-30m.ps1](../../tools/phase5-soak-30m.ps1) 会启动指定 EXE，固定写 `artifacts/time-insight-phase5/soak-30m/samples.csv`，每 60 秒采样，最后强制停止该进程；**它没有用户数据隔离、每次独立输出或正常退出验收**。只有先在专用账户/VM 建立环境后，才可作为原始采样工具手动使用；每轮另存 CSV，补 GDI/USER 与持久化比较。不要在日常账户直接照旧报告中的长测命令运行。新入口不会调用它。
 
-历史 [Phase 5 发布清单](../../TIME_INSIGHT_RELEASE_CHECKLIST.md) 与 [最终验收报告](../../TIME_INSIGHT_UI_PHASE5_FINAL_ACCEPTANCE.md) 只反映当时版本，不把旧 PASS/WAIVER 带入本次。基准超预算、真实桌面未测、数据完整性证据不足必须在新记录中保持可见，由发布负责人逐项决定。
+历史 [Phase 5 发布清单](../history/ui/TIME_INSIGHT_RELEASE_CHECKLIST.md) 与 [最终验收报告](../history/ui/TIME_INSIGHT_UI_PHASE5_FINAL_ACCEPTANCE.md) 只反映当时版本，不把旧 PASS/WAIVER 带入本次。基准超预算、真实桌面未测、数据完整性证据不足必须在新记录中保持可见，由发布负责人逐项决定。

@@ -68,20 +68,20 @@ Phase 2.1 只处理 Phase 2 已确认范围内的性能清理和验收，不扩�
 
 ## 4. 交付截图
 
-全部位于 `artifacts/time-insight-phase2.1/`，均为实际 `OnPaint` 渲染，不是手工设计图。
+全部位于仓库根目录下的 `artifacts/time-insight-phase2.1/`，均为实际 `OnPaint` 渲染，不是手工设计图。这些截图是未入库的本地验收产物，以下保留文件名用于查找原始证据。
 
 | 文件 | 尺寸 | 内容 |
 |---|---:|---|
-| [phase2.1-midnight-normal.png](artifacts/time-insight-phase2.1/phase2.1-midnight-normal.png) | 1600×954 | Midnight 四态与完整时间洞察 |
-| [phase2.1-gujian-normal.png](artifacts/time-insight-phase2.1/phase2.1-gujian-normal.png) | 1600×954 | Gujian 四态与艺术背景 |
-| [phase2.1-cream-normal.png](artifacts/time-insight-phase2.1/phase2.1-cream-normal.png) | 1600×954 | Cream 浅色主题 |
-| [phase2.1-future-selected.png](artifacts/time-insight-phase2.1/phase2.1-future-selected.png) | 1600×954 | 未来区间选中，无“心流中查看” |
-| [phase2.1-history.png](artifacts/time-insight-phase2.1/phase2.1-history.png) | 1600×954 | 历史日期：无当前线、无 Future、无“今日累积中” |
-| [phase2.1-auto-pagination.png](artifacts/time-insight-phase2.1/phase2.1-auto-pagination.png) | 1600×954 | 30 段数据自动定位到第 4/4 页 |
-| [phase2.1-compact.png](artifacts/time-insight-phase2.1/phase2.1-compact.png) | 1366×728 | 紧凑窗口滚动后的时间轴与选中行 |
-| [phase2.1-midnight-2k.png](artifacts/time-insight-phase2.1/phase2.1-midnight-2k.png) | 2560×1440 | Midnight 2K 布局 |
-| [phase2.1-gujian-2k.png](artifacts/time-insight-phase2.1/phase2.1-gujian-2k.png) | 2560×1440 | Gujian 2K 布局 |
-| [phase2.1-clean-edition.png](artifacts/time-insight-phase2.1/phase2.1-clean-edition.png) | 1600×954 | 真实 `CLEAN_EDITION` 清爽版 |
+| `phase2.1-midnight-normal.png` | 1600×954 | Midnight 四态与完整时间洞察 |
+| `phase2.1-gujian-normal.png` | 1600×954 | Gujian 四态与艺术背景 |
+| `phase2.1-cream-normal.png` | 1600×954 | Cream 浅色主题 |
+| `phase2.1-future-selected.png` | 1600×954 | 未来区间选中，无“心流中查看” |
+| `phase2.1-history.png` | 1600×954 | 历史日期：无当前线、无 Future、无“今日累积中” |
+| `phase2.1-auto-pagination.png` | 1600×954 | 30 段数据自动定位到第 4/4 页 |
+| `phase2.1-compact.png` | 1366×728 | 紧凑窗口滚动后的时间轴与选中行 |
+| `phase2.1-midnight-2k.png` | 2560×1440 | Midnight 2K 布局 |
+| `phase2.1-gujian-2k.png` | 2560×1440 | Gujian 2K 布局 |
+| `phase2.1-clean-edition.png` | 1600×954 | 真实 `CLEAN_EDITION` 清爽版 |
 
 Phase 2 的 14 张旧交付图仍保留在 `artifacts/time-insight-phase2/`，没有删除或覆盖。Phase 2.1 的 10 张图是本次验收的主证据。
 
