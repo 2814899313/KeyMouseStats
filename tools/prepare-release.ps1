@@ -109,15 +109,12 @@ $summary = [regex]::Replace($summary, '(?<prefix>!?\[[^\]\r\n]*\]\()(?<target>[^
     return $match.Groups['prefix'].Value + $absolute + $match.Groups['suffix'].Value
 })
 
-$title = "KeyMouseStats $Tag"
 $previewNotice = ''
 if ($Preview) {
     $previewNotice = "> 本地发布预览，尚未上传。下载链接将在正式发布后生效。`n`n"
 }
 $download = "https://github.com/$Repository/releases/download/$Tag"
 $body = @"
-# $title
-
 ${previewNotice}适用于 Windows 10 / 11。选择一个 EXE 下载，双击运行，无需安装。
 
 | 版本 | 下载 | 说明 |
