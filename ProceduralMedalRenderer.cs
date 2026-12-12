@@ -140,6 +140,8 @@ namespace KeyMouseStats
         private static void Circle(GraphicsPath p, float x, float y, float r) { p.StartFigure(); p.AddEllipse(x-r,y-r,r*2,r*2); }
         private static void Arc(GraphicsPath p, float x, float y, float r, float start, float sweep)
         { p.StartFigure(); p.AddArc(x-r,y-r,r*2,r*2,start,sweep); }
+        // 勋章在归一化坐标里画,半径只有 0.03~0.19;UiPrimitives.RoundedRect 的 0.5 阈值按像素定,
+        // 拿它换掉会把所有圆角抹成直角,所以这里保留自己的路径拼装。
         private static void Round(GraphicsPath p, float x, float y, float w, float h, float r)
         {
             p.StartFigure(); p.AddArc(x,y,r*2,r*2,180,90); p.AddArc(x+w-r*2,y,r*2,r*2,270,90);

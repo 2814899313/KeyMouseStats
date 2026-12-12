@@ -13,14 +13,9 @@ namespace KeyMouseStats
             int id=ArtTheme.Validate(Store.ThemeId);
             Color accent=id==12?theme.Cyan:id==5?theme.Purple:id==6?theme.Cyan:id==7?theme.Red:id==8?theme.Green:id==10?theme.Orange:theme.Accent;
             // Quiet status, not another outlined action button. Keep its footprint fixed across themes.
-            using(GraphicsPath shape=new GraphicsPath())
-            {
-                float radius=id==8?2:id==6||id==7||id==4?4:rect.Height/2;
-                float d=radius*2;
-                shape.AddArc(rect.X,rect.Y,d,d,180,90);shape.AddArc(rect.Right-d,rect.Y,d,d,270,90);
-                shape.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);shape.AddArc(rect.X,rect.Bottom-d,d,d,90,90);shape.CloseFigure();
-                using(SolidBrush bg=new SolidBrush(Color.FromArgb(id==5?230:215,ArtTheme.Mix(theme.Card,accent,id==5?.07:.045))))g.FillPath(bg,shape);
-            }
+            float radius=id==8?2:id==6||id==7||id==4?4:rect.Height/2;
+            using(GraphicsPath shape=UiPrimitives.RoundedRect(rect.X,rect.Y,rect.Width,rect.Height,radius))
+            using(SolidBrush bg=new SolidBrush(Color.FromArgb(id==5?230:215,ArtTheme.Mix(theme.Card,accent,id==5?.07:.045))))g.FillPath(bg,shape);
             float x=rect.X+13,y=rect.Y+rect.Height/2;
             if(id==5)NikkiArt.Star(g,x,y,4,accent);
             else if(id==12)

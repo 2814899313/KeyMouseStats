@@ -21,32 +21,17 @@ namespace KeyMouseStats
 {
     internal static class WearDraw
     {
-        internal static GraphicsPath Rounded(Rectangle rect, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            if (rect.Width <= 0 || rect.Height <= 0) { path.AddRectangle(rect); return path; }
-            int d = Math.Max(2, radius * 2);
-            if (d > rect.Width) d = rect.Width;
-            if (d > rect.Height) d = rect.Height;
-            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
         internal static void Bar(Graphics g, RectangleF rect, double ratio)
         {
             ArtTheme theme = ArtTheme.Current;
-            using (GraphicsPath track = Rounded(Rectangle.Round(rect), Math.Max(2, (int)(rect.Height / 2))))
+            using (GraphicsPath track = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, Math.Max(2f, rect.Height / 2f)))
             using (SolidBrush fill = new SolidBrush(Color.FromArgb(18, theme.Text)))
                 g.FillPath(fill, track);
             if (ratio <= 0) return;
             if (ratio > 1) ratio = 1;
             RectangleF area = new RectangleF(rect.X, rect.Y,
                 Math.Max(2f, rect.Width * (float)ratio), rect.Height);
-            using (GraphicsPath bar = Rounded(Rectangle.Round(area), Math.Max(2, (int)(rect.Height / 2))))
+            using (GraphicsPath bar = UiPrimitives.RoundedRect(area.X, area.Y, area.Width, area.Height, Math.Max(2f, rect.Height / 2f)))
             using (SolidBrush fill = new SolidBrush(BarColor(ratio)))
                 g.FillPath(fill, bar);
         }
@@ -60,14 +45,14 @@ namespace KeyMouseStats
 
         internal static Color BarColor(double ratio)
         {
-            if (ratio >= 1) return ArtTheme.Current.Red;
+            if (ratio >= 1) return InsightSemanticColors.Current.StatusDanger;
             if (ratio >= 0.8) return ArtTheme.Current.Orange;
             return ArtTheme.Current.Green;
         }
 
         internal static Color TextColor(double ratio)
         {
-            if (ratio >= 1) return ArtTheme.Current.Red;
+            if (ratio >= 1) return InsightSemanticColors.Current.StatusDanger;
             if (ratio >= 0.8) return ArtTheme.Current.Orange;
             return ArtTheme.Current.Text;
         }
@@ -334,10 +319,8 @@ namespace KeyMouseStats
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            ArtTheme theme = ArtTheme.Current;
-            Color border = Color.FromArgb(42, theme.Accent);
-            using (GraphicsPath path = WearDraw.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), 10))
-            using (Pen pen = new Pen(border))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, Width - 1f, Height - 1f, 10f))
+            using (Pen pen = new Pen(InsightSemanticColors.Current.CardEdge))
                 e.Graphics.DrawPath(pen, path);
         }
 
@@ -473,9 +456,8 @@ namespace KeyMouseStats
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            ArtTheme theme = ArtTheme.Current;
-            using (GraphicsPath path = WearDraw.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), 10))
-            using (Pen pen = new Pen(Color.FromArgb(42, theme.Accent)))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, Width - 1f, Height - 1f, 10f))
+            using (Pen pen = new Pen(InsightSemanticColors.Current.CardEdge))
                 e.Graphics.DrawPath(pen, path);
         }
 

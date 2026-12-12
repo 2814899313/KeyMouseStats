@@ -54,6 +54,8 @@ internal static class SampleModeTests
         finally
         {
             SampleData.Exit();
+            Store.PersistenceArmed = false;
+            PeripheralBattery.Stop();
             try { ShadowPipeline.Stop(); } catch { }
             try { NativeBoot.ReleaseForTest(); } catch { }
             try { Directory.Delete(_root, true); } catch { }
@@ -147,6 +149,9 @@ internal static class SampleModeTests
         Store.Today.Date = DateTime.Today;
         Store.History[DateTime.Today] = Store.Today;
         Store.PersistenceArmed = true;    // 刻意置真:熔断必须压过它
+        PeripheralBattery.Start();
+        PeripheralBattery.Refresh();
+        Check(!PeripheralBattery.Busy, "测试即使开启保存也不得启动硬件探测子进程");
 
         Check(ShadowPipeline.Start(_root), "阴影双写应能在临时目录启动");
         EventRing ring = ShadowPipeline.Ring;
@@ -167,6 +172,7 @@ internal static class SampleModeTests
         Equal(filesAfter, filesBefore, "示例模式期间不得写出任何文件");
 
         SampleData.Exit();
+        Check(!PeripheralBattery.Busy, "退出示例模式不得递归启动当前测试程序");
         Store.Save();
         int filesReal = Directory.GetFiles(Store.DataDirectory, "*", SearchOption.AllDirectories).Length;
         Check(filesReal > filesAfter, "退出示例模式后 Save 应恢复正常写盘");

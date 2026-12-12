@@ -215,25 +215,34 @@ namespace KeyMouseStats
             DateTime today = DateTime.Today;
             if (today != _hourlyTodaySeen && _hourlyTrendDay == _hourlyTodaySeen) _hourlyTrendDay = today;
             _hourlyTodaySeen = today;
+            TrendFilterLayout filters = CalculateTrendFilterLayout(Cx, Cw, true);
             string[] names = { "击键", "点击", "活跃时长", "击键/分", "点击/分" };
-            for (int i = 0; i < names.Length; i++) AppChip(g, 310 + i, Cx + i * 78, 98, 70, names[i], _hourlyTrendMetric == i);
+            for (int i = 0; i < names.Length; i++)
+            {
+                RectangleF metric = filters.Metrics[i];
+                AppChip(g, 310 + i, metric.X, metric.Y, metric.Width, names[i], _hourlyTrendMetric == i);
+            }
             string compareButton = _hourlyCompareMode == 0 ? "曲线：仅所选日 ▾" : _hourlyCompareMode == 1 ? "曲线：昨天 ▾" :
                 _hourlyCompareMode == 2 ? "曲线：上周同日 ▾" : _hourlyCompareMode == 4 ? "曲线：本周 7 天 ▾" : "曲线：近" + _hourlyCompareDays + "天 ▾";
-            AppChip(g, 326, Cx + 540, 98, 190, compareButton, _hourlyCompareMode > 0);
-            PaintStepChip(g, new RectangleF(Cx + Cw - 88, 98, 88, StepChipHeight), "回今天", _hourlyTrendDay != DateTime.Today, 322);
+            AppChip(g, 326, filters.Compare.X, filters.Compare.Y, filters.Compare.Width, compareButton, _hourlyCompareMode > 0);
+            PaintStepChip(g, filters.Today, "回今天", _hourlyTrendDay != DateTime.Today, 322);
             // 主卡高度随 ElasticH 生长;下面的绘图区底边、说明行与四张摘要卡全部以 cardBottom
             // 为锚,不再各自写死 451 / 482 / 540 —— 2K 上折线不会只占卡片顶部三分之一。
             float cardBottom = 150f + 344f + ElasticH;
-            PaintCardBase(g, Cx, 150, Cw, 344f + ElasticH);
-            AppChip(g, 323, Cx + 16, 160, 170, _hourlyTrendDay.ToString("yyyy-MM-dd ddd"), false);
+            PaintCardBase(g, Cx, filters.ChartTop, Cw, Math.Max(160f, cardBottom - filters.ChartTop));
+            AppChip(g, 323, Cx + 16f, filters.ChartTop + 10f, 170f, _hourlyTrendDay.ToString("yyyy-MM-dd ddd"), false);
             // 前一天 / 后一天:与全站步进器同一套几何,右对齐到 Cx+Cw,到边界时灰化且不登记命中区。
             // 旧版宽度 76/76 且右边缘停在 838(不是 856),也没有禁用态 —— 点了会静默被 clamp 回来。
             float dayStepW = 80, dayStepGap = 8;
             float dayStepLeft = Cx + Cw - (dayStepW * 2 + dayStepGap);
-            PaintStepChip(g, new RectangleF(dayStepLeft, 160, dayStepW, StepChipHeight), "前一天", CanStepHourlyTrend(-1), 320);
-            PaintStepChip(g, new RectangleF(dayStepLeft + dayStepW + dayStepGap, 160, dayStepW, StepChipHeight), "后一天", CanStepHourlyTrend(1), 321);
+            bool wrapDate = dayStepLeft < Cx + 194f;
+            float dayStepY = filters.ChartTop + (wrapDate ? 48f : 10f);
+            PaintStepChip(g, new RectangleF(dayStepLeft, dayStepY, dayStepW, StepChipHeight), "前一天", CanStepHourlyTrend(-1), 320);
+            PaintStepChip(g, new RectangleF(dayStepLeft + dayStepW + dayStepGap, dayStepY, dayStepW, StepChipHeight), "后一天", CanStepHourlyTrend(1), 321);
+            float titleWidth = dayStepLeft - (Cx + 208f) - 8f;
+            if (titleWidth > 0f)
             AppText(g, "每小时" + names[_hourlyTrendMetric] + (_hourlyTrendMetric >= 3 ? " · 按活跃分钟归一化" : _hourlyTrendMetric == 2 ? " · 单位：分钟（纵轴 0–60）" : " · 单位：次"),
-                _fH2, Ctext, new RectangleF(Cx + 208, 160, 340, 30), false);
+                _fH2, Ctext, new RectangleF(Cx + 208f, filters.ChartTop + 10f, titleWidth, 30f), false);
 
             DateTime now = DateTime.Now;
             Color selectedColor = _hourlyTrendMetric == 2 ? Cpurple : _hourlyTrendMetric == 1 ? Cgreen : Cblue;
@@ -255,9 +264,9 @@ namespace KeyMouseStats
             HourlyAxis.Compute(_hourlyTrendMetric, axisMax, out ceiling, out axisStep);
             // 绘图区纵向铺满主卡:基准仍是 222..451,2K 上底边跟着卡片一起长到 cardBottom-44,
             // 再夹回基准线以上,折线不再挤在 1060 高的卡片顶部三分之一。
-            float plotBottom = Math.Min(cardBottom - 44f, 451f + ElasticH);
-            plotBottom = LayoutFrame.Clamp(plotBottom, 451f, 451f + ElasticH);
-            float left = Cx + 56, right = Cx + Cw - 28, top = 222, bottom = plotBottom;
+            float plotBottom = cardBottom - 43f;
+            float left = Cx + 56, right = Cx + Cw - 28, top = filters.ChartTop + (wrapDate ? 110f : 72f);
+            float bottom = Math.Max(top + 40f, plotBottom);
             Func<int, float> px = delegate(int h) { return left + (right - left) * h / 23; };
             Func<double, float> py = delegate(double v) { return bottom - (float)(HourlyAxis.Clamp(_hourlyTrendMetric, v, ceiling) / ceiling) * (bottom - top); };
             _hourlyTrendHoverLeft = left;
@@ -324,12 +333,13 @@ namespace KeyMouseStats
                 }
             if (ThemeArt.Active && peak >= 0) ThemeArt.Sticker(g, 2, new RectangleF(Math.Max(left, Math.Min(right - 30, px(peak) - 15)), Math.Max(top - 10, py(selectedMax) - 32), 30, 30));
 
-            using (Pen legendMain = new Pen(selectedColor, 2.6f)) g.DrawLine(legendMain, Cx + 500, 205, Cx + 522, 205);
-            AppText(g, "所选日", _fSmall, Ctext, new RectangleF(Cx + 528, 196, 52, 20), false);
+            float legendX = Cx + Math.Max(16f, Cw - 332f), legendY = top - 26f;
+            using (Pen legendMain = new Pen(selectedColor, 2.6f)) g.DrawLine(legendMain, legendX, legendY + 9f, legendX + 22f, legendY + 9f);
+            AppText(g, "所选日", _fSmall, Ctext, new RectangleF(legendX + 28f, legendY, 52, 20), false);
             if (lines.Count > 1)
             {
-                using (Pen legendOthers = new Pen(lines[1].Color, 1.7f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash }) g.DrawLine(legendOthers, Cx + 588, 205, Cx + 610, 205);
-                AppText(g, "另 " + (lines.Count - 1) + " 日 · 悬停看明细", _fSmall, Csub, new RectangleF(Cx + 616, 196, 150, 20), false);
+                using (Pen legendOthers = new Pen(lines[1].Color, 1.7f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash }) g.DrawLine(legendOthers, legendX + 88f, legendY + 9f, legendX + 110f, legendY + 9f);
+                AppText(g, "另 " + (lines.Count - 1) + " 日 · 悬停看明细", _fSmall, Csub, new RectangleF(legendX + 116f, legendY, 150, 20), false);
             }
 
             string detail = count == 0 ? "所选日期没有此指标的小时记录。" : lines.Count == 1
@@ -394,7 +404,8 @@ namespace KeyMouseStats
         private void PaintHourlyMenu(Graphics g)
         {
             if (!_hourlyMenuOpen) return;
-            float x = Cx + 540, y = 132, w = 190, rowH = 34, pad = 8;
+            RectangleF anchor = CalculateTrendFilterLayout(Cx, Cw, true).Compare;
+            float w = anchor.Width, x = Math.Min(Cx + Cw - w, Math.Max(Cx, anchor.Left)), y = anchor.Bottom + 4f, rowH = 34, pad = 8;
             string[] labels = { "不对比", "昨天", "上周同日", "近 " + _hourlyCompareDays + " 天 · 多曲线", "本周 7 天 · 多曲线" };
             int[] ids = { 327, 328, 329, 330, 331 };
             int selected = _hourlyCompareMode;

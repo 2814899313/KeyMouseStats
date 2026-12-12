@@ -3278,7 +3278,7 @@ namespace KeyMouseStats
         {
             try
             {
-                using (GraphicsPath p = RoundedPath(new Rectangle(Point.Empty, ClientSize), (int)Math.Round(16 * _s)))
+                using (GraphicsPath p = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height, 16f * _s))
                 {
                     Region old = Region;
                     Region = new Region(p);
@@ -3717,7 +3717,7 @@ namespace KeyMouseStats
             using (SolidBrush baseFill = new SolidBrush(ArtTheme.Current.Card))
                 g.FillRectangle(baseFill, 0, 0, ClientSize.Width, ClientSize.Height);
 
-            using (GraphicsPath path = RoundedPath(new Rectangle(Point.Empty, ClientSize), (int)Math.Round(16 * s)))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height, 16f * s))
             {
                 using (SolidBrush bg = new SolidBrush(ArtTheme.Current.Card)) g.FillPath(bg, path);
                 if(GujianArt.Active){GraphicsState artState=g.Save();g.SetClip(path);GujianArt.DrawWidget(g,new RectangleF(0,0,ClientSize.Width,ClientSize.Height));g.Restore(artState);}
@@ -3787,7 +3787,7 @@ namespace KeyMouseStats
             if(GujianArt.Active)
             {
                 RectangleF panel=new RectangleF(x-5*s,y-3*s,ClientSize.Width/2f-17*s,42*s);
-                using(GraphicsPath root=RoundedPath(Rectangle.Round(panel),(int)Math.Round(7*s)))
+                using(GraphicsPath root=UiPrimitives.RoundedRect(panel.X,panel.Y,panel.Width,panel.Height,7f*s))
                 using(SolidBrush shade=new SolidBrush(Color.FromArgb(112,ArtTheme.Current.Sidebar)))
                 using(Pen edge=new Pen(Color.FromArgb(120,ArtTheme.Current.Orange),.8f)){g.FillPath(shade,root);g.DrawPath(edge,root);}
                 using(SolidBrush jade=new SolidBrush(Color.FromArgb(205,ArtTheme.Current.Cyan)))g.FillEllipse(jade,panel.Right-8*s,panel.Y+4*s,3*s,3*s);
@@ -3795,7 +3795,7 @@ namespace KeyMouseStats
             else if(OriArt.Active)
             {
                 RectangleF panel=new RectangleF(x-5*s,y-3*s,ClientSize.Width/2f-17*s,42*s);
-                using(GraphicsPath root=RoundedPath(Rectangle.Round(panel),(int)Math.Round(10*s)))
+                using(GraphicsPath root=UiPrimitives.RoundedRect(panel.X,panel.Y,panel.Width,panel.Height,10f*s))
                 using(SolidBrush shade=new SolidBrush(Color.FromArgb(102,ArtTheme.Current.Sidebar)))
                 using(Pen edge=new Pen(Color.FromArgb(100,ArtTheme.Current.Cyan),.8f)){g.FillPath(shade,root);g.DrawPath(edge,root);}
                 using(SolidBrush mote=new SolidBrush(Color.FromArgb(190,ArtTheme.Current.Cyan)))g.FillEllipse(mote,panel.Right-8*s,panel.Y+4*s,3*s,3*s);
@@ -3915,7 +3915,7 @@ namespace KeyMouseStats
 
             // 堆叠条:按占比铺色,裁剪到圆角轨道内。
             RectangleF bar = new RectangleF(16 * s, 80 * s, ClientSize.Width - 32 * s, 8 * s);
-            using (GraphicsPath track = RoundedPath(new Rectangle((int)bar.X, (int)bar.Y, (int)bar.Width, (int)bar.Height), (int)Math.Round(4 * s)))
+            using (GraphicsPath track = UiPrimitives.RoundedRect(bar.X, bar.Y, bar.Width, bar.Height, 4f * s))
             {
                 using (SolidBrush bg = new SolidBrush(Color.FromArgb(46, theme.Line))) g.FillPath(bg, track);
                 if (total > 0)
@@ -4225,7 +4225,7 @@ namespace KeyMouseStats
                 int alpha = (int)(38 * fade * pop / ring);
                 if (alpha <= 0) continue;
                 float inset = -(ring - 1) * 4 * s;
-                using (GraphicsPath halo = RoundedPath(Rectangle.Round(new RectangleF(bounds.X + inset, bounds.Y + inset, bounds.Width - inset * 2, bounds.Height - inset * 2)), (int)Math.Round(16 * s)))
+                using (GraphicsPath halo = UiPrimitives.RoundedRect(bounds.X + inset, bounds.Y + inset, bounds.Width - inset * 2, bounds.Height - inset * 2, 16f * s))
                 using (Pen pen = new Pen(Color.FromArgb(alpha, ArtTheme.Current.OnAccent), 2f * s)) g.DrawPath(pen, halo);
             }
             float size = (float)(30 * s * (0.4 + 0.6 * pop));
@@ -4233,20 +4233,6 @@ namespace KeyMouseStats
             float y = 3 * s - (size - 30 * s) / 2;
             // 贴纸不带 alpha(不为一次庆祝分配中间位图);淡出由光晕轮廓与缩放共同表达。
             if (ThemeArt.Active) ThemeArt.Sticker(g, 2, new RectangleF(x, y, size, size));
-        }
-
-        internal static GraphicsPath RoundedPath(Rectangle r, int radius)
-        {
-            GraphicsPath p = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
-            if (d > r.Width) d = r.Width;
-            if (d > r.Height) d = r.Height;
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
         }
 
         // ---------------------------------------------------------------- 交互
@@ -4599,7 +4585,7 @@ namespace KeyMouseStats
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    using (GraphicsPath p = RoundedPath(new Rectangle(1, 1, 30, 30), 8))
+                    using (GraphicsPath p = UiPrimitives.RoundedRect(1f, 1f, 30f, 30f, 8f))
                     using (SolidBrush b = new SolidBrush(ArtTheme.Current.Accent))
                         g.FillPath(b, p);
                     using (SolidBrush w = new SolidBrush(Color.White))

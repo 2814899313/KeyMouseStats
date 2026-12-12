@@ -271,11 +271,11 @@ namespace KeyMouseStats
         {
             float s = _s;
             ArtTheme theme = ArtTheme.Current;
-            using (GraphicsPath path = RoundedPath(new Rectangle(Point.Empty, ClientSize),
-                _preview ? (int)Math.Round(12f * s) : ClientSize.Height / 2))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height,
+                _preview ? 12f * s : ClientSize.Height / 2f))
             {
                 using (SolidBrush bg = new SolidBrush(theme.Card)) g.FillPath(bg, path);
-                using (Pen edge = new Pen(Color.FromArgb(90, theme.Line), 1f)) g.DrawPath(edge, path);
+                using (Pen edge = new Pen(InsightSemanticColors.Current.CardEdge, 1f)) g.DrawPath(edge, path);
             }
 
             RectangleF led = FocusPillLayout.LedRect(ClientSize, s, _preview);
@@ -410,8 +410,8 @@ namespace KeyMouseStats
         {
             try
             {
-                int radius = _preview ? (int)Math.Round(12f * _s) : ClientSize.Height / 2;
-                using (GraphicsPath path = RoundedPath(new Rectangle(Point.Empty, ClientSize), radius))
+                float radius = _preview ? 12f * _s : ClientSize.Height / 2f;
+                using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height, radius))
                 {
                     Region old = Region;
                     Region = new Region(path);
@@ -573,20 +573,6 @@ namespace KeyMouseStats
                 if (_fSmall != null) { _fSmall.Dispose(); _fSmall = null; }
             }
             base.Dispose(disposing);
-        }
-
-        internal static GraphicsPath RoundedPath(Rectangle r, int radius)
-        {
-            GraphicsPath p = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
-            if (d > r.Width) d = r.Width;
-            if (d > r.Height) d = r.Height;
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
         }
     }
 }

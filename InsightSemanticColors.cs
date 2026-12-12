@@ -115,6 +115,12 @@ namespace KeyMouseStats
         public Color StatusWarning;
         public Color StatusDanger;
 
+        /// <summary>
+        /// 卡片描边。原先同一个「抬起来的面」在总览是实色 Line、在提醒/胶囊里是 90~110 的半透明 Line、
+        /// 在筛选托盘里又掺了正文色 —— 同一个产品里三种边线。现在一律从这里取。
+        /// </summary>
+        public Color CardEdge;
+
         private static InsightSemanticColors _cached;
         private static ArtTheme _cachedTheme;
         private static int _cachedThemeId = int.MinValue;
@@ -195,6 +201,7 @@ namespace KeyMouseStats
             p.Muted = theme.Muted;
             p.Line = theme.Line;
             p.Surface = EffectiveSurface(theme, themeId);
+            p.CardEdge = theme.Line;
             Color surface = p.Surface;
 
             // 数据状态：保留每个主题原有的 Green / Orange，只在对比不足时做安全提亮/压暗。
@@ -309,6 +316,7 @@ namespace KeyMouseStats
             p.Text = theme.Text;
             p.Muted = theme.Muted;
             p.Line = theme.Line;
+            p.CardEdge = theme.Line;
             p.DataActive = theme.Green;
             p.DataObservedIdle = theme.Orange;
             p.DataUnrecorded = ArtTheme.Mix(theme.Card, theme.Text, 0.10);

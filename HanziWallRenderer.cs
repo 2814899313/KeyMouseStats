@@ -164,7 +164,7 @@ namespace KeyMouseStats
             if (hover)
             {
                 using (Pen pen = new Pen(HanziWallPalette.Readable(Palette.Accent, Palette.Fill[(int)entry.Level]), 1.5f))
-                using (GraphicsPath path = Rounded(bounds.X + 0.8f, bounds.Y + 0.8f, bounds.Width - 1.6f, bounds.Height - 1.6f, 5))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X + 0.8f, bounds.Y + 0.8f, bounds.Width - 1.6f, bounds.Height - 1.6f, 5))
                     graphics.DrawPath(pen, path);
             }
         }
@@ -180,7 +180,7 @@ namespace KeyMouseStats
                 g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 int level = (int)entry.Level;
                 RectangleF rect = new RectangleF(0.5f, 0.5f, 37, 41);
-                using (GraphicsPath path = Rounded(rect.X, rect.Y, rect.Width, rect.Height, 5))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 5))
                 {
                     if (level == 4)
                     {
@@ -212,15 +212,6 @@ namespace KeyMouseStats
                 }
             }
             return bitmap;
-        }
-
-        private static GraphicsPath Rounded(float x, float y, float w, float h, float radius)
-        {
-            float d = radius * 2;
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(x, y, d, d, 180, 90); path.AddArc(x + w - d, y, d, d, 270, 90);
-            path.AddArc(x + w - d, y + h - d, d, d, 0, 90); path.AddArc(x, y + h - d, d, d, 90, 90);
-            path.CloseFigure(); return path;
         }
 
         public void Dispose()

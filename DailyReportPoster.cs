@@ -96,7 +96,7 @@ namespace KeyMouseStats
 
                     RectangleF sheet = new RectangleF(CanvasMargin, CanvasMargin,
                         LogicalWidth - CanvasMargin * 2f, canvasHeight - CanvasMargin * 2f);
-                    using (GraphicsPath path = Rounded(sheet.X, sheet.Y, sheet.Width, sheet.Height, 30f))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(sheet.X, sheet.Y, sheet.Width, sheet.Height, 30f))
                     {
                         using (SolidBrush fill = new SolidBrush(CSurface)) g.FillPath(fill, path);
                         using (Pen border = new Pen(CLine2, 1f)) g.DrawPath(border, path);
@@ -377,7 +377,7 @@ namespace KeyMouseStats
                 float bh = Math.Max(2f, (float)value / scaleMax * plotH);
                 float by = plotB - bh;
 
-                using (GraphicsPath path = Rounded(bx, by, barW, bh, 4f))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bx, by, barW, bh, 4f))
                 {
                     if (hour == report.BusiestHour)
                     {
@@ -431,7 +431,7 @@ namespace KeyMouseStats
                 if (tx + tw > plotR - 6f) tx = px - tw - 10f;
                 if (tx < plotL + 4f) tx = plotL + 4f;
                 float ty = Math.Max(plotT + 12f, py - 30f);
-                using (GraphicsPath path = Rounded(tx, ty, tw, 24f, 7f))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(tx, ty, tw, 24f, 7f))
                 {
                     using (SolidBrush fill = new SolidBrush(CSurface3)) g.FillPath(fill, path);
                     using (Pen border = new Pen(CLine2, 1f)) g.DrawPath(border, path);
@@ -444,7 +444,7 @@ namespace KeyMouseStats
             // 会话色带紧贴柱状图,共用下方同一套 3 小时刻度,不再画第二套时间轴。
             float stripT = plotB + 10f;
             float stripH = 9f;
-            using (GraphicsPath track = Rounded(plotL, stripT, plotW, stripH, 4f))
+            using (GraphicsPath track = UiPrimitives.RoundedRect(plotL, stripT, plotW, stripH, 4f))
             using (SolidBrush fill = new SolidBrush(CSurface2)) g.FillPath(fill, track);
 
             if (day != null && day.Sessions != null)
@@ -462,7 +462,7 @@ namespace KeyMouseStats
                     if (end <= start) continue;
                     float sx = plotL + (float)(start / 24.0) * plotW;
                     float sw = Math.Max(2f, (float)((end - start) / 24.0) * plotW);
-                    using (GraphicsPath block = Rounded(sx, stripT, sw, stripH, 3f))
+                    using (GraphicsPath block = UiPrimitives.RoundedRect(sx, stripT, sw, stripH, 3f))
                     using (SolidBrush fill = new SolidBrush(Color.FromArgb(150, CMint))) g.FillPath(fill, block);
                 }
             }
@@ -585,7 +585,7 @@ namespace KeyMouseStats
         internal static void DrawAppMark(Graphics g, Fonts f, string name, float x, float y, int index)
         {
             Color color = AppColors[index % AppColors.Length];
-            using (GraphicsPath path = Rounded(x, y, 28f, 28f, 8f))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(x, y, 28f, 28f, 8f))
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(34, color))) g.FillPath(fill, path);
                 using (Pen border = new Pen(Color.FromArgb(50, color), 1f)) g.DrawPath(border, path);
@@ -598,14 +598,14 @@ namespace KeyMouseStats
 
         internal static void DrawTrack(Graphics g, float x, float y, float w, int index, float ratio, Color accent)
         {
-            using (GraphicsPath track = Rounded(x, y, w, 4f, 2f))
+            using (GraphicsPath track = UiPrimitives.RoundedRect(x, y, w, 4f, 2f))
             using (SolidBrush fill = new SolidBrush(CSurface3)) g.FillPath(fill, track);
 
             int[] alphas = { 235, 145, 115, 92, 72 };
             if (ratio < 0.01f) ratio = 0.01f;
             if (ratio > 1f) ratio = 1f;
             float len = Math.Max(2f, w * ratio);
-            using (GraphicsPath fill = Rounded(x, y, len, 4f, 2f))
+            using (GraphicsPath fill = UiPrimitives.RoundedRect(x, y, len, 4f, 2f))
             using (SolidBrush brush = new SolidBrush(Color.FromArgb(alphas[Math.Min(index, alphas.Length - 1)], accent)))
                 g.FillPath(brush, fill);
         }
@@ -788,7 +788,7 @@ namespace KeyMouseStats
 
         internal static void DrawStatBox(Graphics g, Fonts f, float x, float y, float w, float h, string value, string label)
         {
-            using (GraphicsPath path = Rounded(x, y, w, h, 12f))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(x, y, w, h, 12f))
             {
                 using (SolidBrush fill = new SolidBrush(CSurface2)) g.FillPath(fill, path);
                 using (Pen border = new Pen(CLine, 1f)) g.DrawPath(border, path);
@@ -968,26 +968,12 @@ namespace KeyMouseStats
         internal static void Pill(Graphics g, float x, float y, float w, float h, string text,
             Font font, Color color, int fillAlpha, int borderAlpha, Color accent)
         {
-            using (GraphicsPath path = Rounded(x, y, w, h, h / 2f))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(x, y, w, h, h / 2f))
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(fillAlpha, accent))) g.FillPath(fill, path);
                 using (Pen border = new Pen(Color.FromArgb(borderAlpha, accent), 1f)) g.DrawPath(border, path);
             }
             DrawCentered(g, text, font, color, x + w / 2f, y + (h - 16f) / 2f);
-        }
-
-        internal static GraphicsPath Rounded(float x, float y, float w, float h, float r)
-        {
-            GraphicsPath path = new GraphicsPath();
-            if (w <= 0.5f || h <= 0.5f) return path;
-            if (r > Math.Min(w, h) / 2f) r = Math.Min(w, h) / 2f;
-            if (r < 0.5f) r = 0.5f;
-            path.AddArc(x, y, r * 2f, r * 2f, 180f, 90f);
-            path.AddArc(x + w - r * 2f, y, r * 2f, r * 2f, 270f, 90f);
-            path.AddArc(x + w - r * 2f, y + h - r * 2f, r * 2f, r * 2f, 0f, 90f);
-            path.AddArc(x, y + h - r * 2f, r * 2f, r * 2f, 90f, 90f);
-            path.CloseFigure();
-            return path;
         }
 
         internal static int WeekOfYear(DateTime day)

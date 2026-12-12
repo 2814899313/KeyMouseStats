@@ -19,27 +19,31 @@ namespace KeyMouseStats
 {
     internal sealed class CustomThemeDialog : Form
     {
-        private static readonly Color ShellBg = Color.FromArgb(10, 14, 20);
-        private static readonly Color ShellBg2 = Color.FromArgb(7, 10, 15);
-        private static readonly Color PanelBg = Color.FromArgb(17, 23, 32);
-        private static readonly Color RaisedBg = Color.FromArgb(24, 32, 43);
-        private static readonly Color InputBg = Color.FromArgb(13, 19, 27);
-        private static readonly Color LineColor = Color.FromArgb(43, 55, 70);
-        private static readonly Color TextColor = Color.FromArgb(237, 242, 249);
-        private static readonly Color MutedColor = Color.FromArgb(146, 161, 181);
-        // 禁用态不再交给系统灰化:中性灰 #68768A + 深描边,保证深色底上仍清晰可辨。
-        private static readonly Color DisabledText = Color.FromArgb(104, 118, 138);
-        private static readonly Color DisabledBorder = Color.FromArgb(56, 68, 84);
-        private static readonly Color DisabledFill = Color.FromArgb(18, 24, 33);
+        // 配色一律取自 ArtTheme.Current:自定义皮肤对话框过去写死一套深色值,
+        // 换个浅色主题再打开它就是全窗口里最突兀的一块。
+        private static Color ShellBg { get { return ArtTheme.Current.Background; } }
+        private static Color ShellBg2 { get { return ArtTheme.Current.Sidebar; } }
+        private static Color PanelBg { get { return ArtTheme.Current.Card; } }
+        private static Color PanelEdge { get { return InsightSemanticColors.Current.CardEdge; } }
+        private static Color RaisedBg { get { return ArtTheme.Current.Raised; } }
+        private static Color InputBg { get { return ArtTheme.Current.Background; } }
+        private static Color LineColor { get { return ArtTheme.Current.Line; } }
+        private static Color TextColor { get { return ArtTheme.Current.Text; } }
+        private static Color MutedColor { get { return ArtTheme.Current.Muted; } }
+        private static Color FaintColor { get { return ArtTheme.Mix(ArtTheme.Current.Muted, ArtTheme.Current.Background, .25); } }
+        private static Color DangerColor { get { return InsightSemanticColors.Current.StatusDanger; } }
+        // 禁用态不再交给系统灰化:按主题折算,深浅两套底上都得看得清。
+        private static Color DisabledText { get { return ArtTheme.Mix(ArtTheme.Current.Muted, ArtTheme.Current.Background, .5); } }
+        private static Color DisabledBorder { get { return ArtTheme.Mix(ArtTheme.Current.Line, ArtTheme.Current.Background, .4); } }
+        private static Color DisabledFill { get { return ArtTheme.Mix(ArtTheme.Current.Background, ArtTheme.Current.Card, .5); } }
 
-        /// <summary>测试用:强制逻辑缩放倍率,同时按系统 DPI 折算字体,模拟 150% 实机。</summary>
+        /// <summary>测试用:强制逻辑缩放倍率,模拟 150% 实机。</summary>
         internal static float DpiScaleOverrideForTests = 0f;
 
         private readonly float _uiScale;
-        private readonly float _fontScale;
         private readonly SkinGallery _gallery = new SkinGallery();
         private readonly DimSlider _dim = new DimSlider();
-        private readonly Panel _previewPanel = new Panel();
+        private readonly FieldPanel _previewPanel = new FieldPanel();
         private readonly ToolTip _toolTip = new ToolTip();
         private readonly Label _dimValue = new Label();
         private readonly Label _current = new Label();
@@ -47,6 +51,8 @@ namespace KeyMouseStats
         private readonly TextBox _subject = new TextBox();
         private readonly TextBox _colors = new TextBox();
         private readonly TextBox _preview = new TextBox();
+        private readonly FieldPanel _subjectField = new FieldPanel();
+        private readonly FieldPanel _colorsField = new FieldPanel();
         private readonly Button _delete = new DarkButton();
         private readonly Button _openFolder = new DarkButton();
         private readonly Button _copyZh = new DarkButton();
@@ -66,6 +72,8 @@ namespace KeyMouseStats
         private readonly Label _iconStatus = new Label();
         private readonly IconPreview _iconPreview = new IconPreview();
         private readonly Dictionary<string, Image> _thumbImages = new Dictionary<string, Image>(StringComparer.Ordinal);
+        private readonly List<Rectangle> _cards = new List<Rectangle>();
+        private readonly List<SectionGlyph> _glyphs = new List<SectionGlyph>();
         private int _presetIndex;
         private int _scopeIndex;
         private int _promptMode;
@@ -78,7 +86,6 @@ namespace KeyMouseStats
             float systemScale = DetectSystemScale();
             _uiScale = DpiScaleOverrideForTests > 0f
                 ? LayoutFrame.Clamp(DpiScaleOverrideForTests, 1f, 2.5f) : systemScale;
-            _fontScale = _uiScale > 0f && systemScale > 0f ? _uiScale / systemScale : 1f;
 
             Text = "自定义壁纸皮肤";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -87,7 +94,7 @@ namespace KeyMouseStats
             MinimizeBox = false;
             ShowInTaskbar = false;
             AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Microsoft YaHei UI", 9f * _fontScale);
+            Font = TextFont(9f);
             BackColor = ShellBg;
             ForeColor = TextColor;
             DoubleBuffered = true;
@@ -100,14 +107,29 @@ namespace KeyMouseStats
             AutoScroll = false;
             AutoScrollMinSize = Size.Empty;
 
+            // 三张卡片直接在窗体背景上绘制,控件仍全部是窗体的直接子控件:
+            // 标签用 CardFill 实底、卡片外的标签用透明底,避免透明采样在圆角处露馅。
+            _cards.Add(new Rectangle(S(20), S(52), S(840), S(264)));    // 壁纸
+            _cards.Add(new Rectangle(S(20), S(324), S(840), S(234)));   // 图标与徽章
+            _cards.Add(new Rectangle(S(20), S(566), S(840), S(192)));   // AI 提示词
+
             Label title = new Label();
             title.Text = "自定义壁纸皮肤";
-            title.Font = new Font("Microsoft YaHei UI", 13f * _fontScale, FontStyle.Bold);
-            title.SetBounds(S(24), S(12), S(520), S(28));
+            title.Font = TextFont(14f, FontStyle.Bold);
+            title.SetBounds(S(24), S(4), S(480), S(28));
             Label subtitle = new Label();
-            subtitle.Text = "本地图片保存在数据目录 themes/；分页面壁纸、图标与徽章均在本地离线烘焙，绘制只读内存。";
-            subtitle.ForeColor = MutedColor;
-            subtitle.SetBounds(S(24), S(40), S(700), S(20));
+            subtitle.Text = "本地图片保存在数据目录 themes/；壁纸、图标与徽章全部离线烘焙，不上传。";
+            subtitle.ForeColor = FaintColor;
+            subtitle.Font = TextFont(8.5f);
+            subtitle.SetBounds(S(24), S(30), S(640), S(16));
+
+            _close.Text = "完成";
+            _close.SetBounds(S(748), S(6), S(108), S(30));
+            _close.DialogResult = DialogResult.OK;
+            ((DarkButton)_close).Tone = ButtonTone.Primary;
+
+            // ---------------- 卡片一:壁纸 ----------------
+            SectionGlyph wallGlyph = AddSectionTitle(0, 0, "壁纸", "点选缩略图即切换；页面可单独指定自己的壁纸");
 
             int slot = 0;
             for (int i = 0; i < _scopeButtons.Length; i++)
@@ -117,53 +139,109 @@ namespace KeyMouseStats
                 button.Text = i == 0 ? "全局" : CustomThemeStore.PageLabel(i - 1);
                 // 「洞察」已并入「时间」页,不再单列;按钮保留在数组里只为让下标仍等于 PageKeys + 1。
                 button.Visible = i - 1 != CustomThemeStore.LegacyInsightsPage;
-                button.SetBounds(S(24 + slot * 46), S(62), S(44), S(22));
+                button.SetBounds(S(36 + slot * 78), S(100), S(72), S(24));
                 if (button.Visible) slot++;
                 button.Click += delegate { SetScope(scope); };
                 _scopeButtons[i] = button;
             }
             _restoreScope.Text = "跟随全局";
-            _restoreScope.SetBounds(S(488), S(62), S(96), S(22));
+            _restoreScope.SetBounds(S(748), S(100), S(96), S(24));
             _restoreScope.Click += delegate { RestoreScope(); };
 
-            Label galleryTitle = new Label();
-            galleryTitle.Text = "已保存的壁纸";
-            galleryTitle.Font = new Font("Microsoft YaHei UI", 10f * _fontScale, FontStyle.Bold);
-            galleryTitle.SetBounds(S(24), S(84), S(300), S(24));
             _gallery.UiScale = _uiScale;
-            _gallery.SetBounds(S(24), S(108), S(560), S(198));
+            _gallery.SetBounds(S(36), S(132), S(536), S(172));
 
-            _current.SetBounds(S(608), S(106), S(248), S(20));
+            _current.SetBounds(S(588), S(132), S(256), S(18));
             _current.ForeColor = MutedColor;
+            _current.Font = TextFont(8.5f);
             _current.AutoEllipsis = true;
             Label dimTitle = new Label();
             dimTitle.Text = "背景压暗";
-            dimTitle.Font = new Font("Microsoft YaHei UI", 10f * _fontScale, FontStyle.Bold);
-            dimTitle.SetBounds(S(608), S(128), S(248), S(32));
-            _dim.UiScale = _uiScale;
-            _dim.SetBounds(S(608), S(160), S(248), S(36));
-            _dimValue.SetBounds(S(608), S(196), S(248), S(18));
+            dimTitle.Font = TextFont(10f, FontStyle.Bold);
+            dimTitle.SetBounds(S(588), S(156), S(150), S(22));
+            _dimValue.SetBounds(S(748), S(156), S(96), S(22));
             _dimValue.ForeColor = TextColor;
+            _dimValue.Font = NumberFont(10f, FontStyle.Bold);
+            _dimValue.TextAlign = ContentAlignment.MiddleRight;
+            _dim.UiScale = _uiScale;
+            _dim.SetBounds(S(588), S(182), S(256), S(26));
             Label dimHint = new Label();
             dimHint.Text = "50% 透亮 · 85% 沉稳（默认 70%）";
-            dimHint.ForeColor = MutedColor;
-            dimHint.SetBounds(S(608), S(216), S(248), S(36));
+            dimHint.ForeColor = FaintColor;
+            dimHint.Font = TextFont(8.5f);
+            dimHint.SetBounds(S(588), S(210), S(256), S(16));
 
             _delete.Text = "删除当前";
-            _delete.SetBounds(S(608), S(256), S(248), S(30));
+            _delete.SetBounds(S(588), S(240), S(256), S(28));
+            ((DarkButton)_delete).Tone = ButtonTone.Danger;
             _openFolder.Text = "打开壁纸文件夹";
-            _openFolder.SetBounds(S(608), S(290), S(248), S(26));
+            _openFolder.SetBounds(S(588), S(276), S(256), S(28));
             _toolTip.SetToolTip(_openFolder, "支持 PNG / JPG / BMP · 仅本地离线保存，不上传");
 
-            Label promptTitle = new Label();
-            promptTitle.Text = "AI 专属生图提示词";
-            promptTitle.Font = new Font("Microsoft YaHei UI", 11f * _fontScale, FontStyle.Bold);
-            promptTitle.SetBounds(S(24), S(520), S(500), S(28));
+            // ---------------- 卡片二:图标与徽章 ----------------
+            SectionGlyph iconGlyph = AddSectionTitle(1, 1, "图标与徽章", "四个槽位各自独立；自定义图标会离线抠底并缓存到 themes/icons/");
+
+            Label iconSlotLabel = new Label();
+            iconSlotLabel.Text = "槽位";
+            iconSlotLabel.ForeColor = MutedColor;
+            iconSlotLabel.SetBounds(S(36), S(396), S(38), S(20));
+            for (int i = 0; i < IconPack.SlotLabels.Length; i++) _iconSlot.Items.Add(IconPack.SlotLabels[i]);
+            _iconSlot.UiScale = _uiScale;
+            _iconSlot.SetBounds(S(78), S(392), S(132), S(32));
+            _iconSlot.SelectedIndexChanged += delegate { OnIconSlotChanged(); };
+            Label iconStyleLabel = new Label();
+            iconStyleLabel.Text = "风格";
+            iconStyleLabel.ForeColor = MutedColor;
+            iconStyleLabel.SetBounds(S(218), S(396), S(34), S(20));
+            for (int i = 0; i < IconPack.Styles.Length; i++) _iconStyle.Items.Add(IconPack.Styles[i].Name);
+            _iconStyle.Items.Add("自定义图片");
+            _iconStyle.UiScale = _uiScale;
+            _iconStyle.SetBounds(S(256), S(392), S(146), S(32));
+            _iconStyle.SelectedIndexChanged += delegate { OnIconStyleChanged(); };
+            _iconApplyAll.Text = "应用到全部槽位";
+            _iconApplyAll.SetBounds(S(410), S(392), S(118), S(32));
+            _iconApplyAll.Click += delegate { ApplyIconStyleToAll(); };
+            Label iconMatteLabel = new Label();
+            iconMatteLabel.Text = "导入抠图";
+            iconMatteLabel.ForeColor = MutedColor;
+            iconMatteLabel.SetBounds(S(36), S(440), S(58), S(20));
+            for (int i = 0; i < IconPack.MatteLabels.Length; i++) _iconMatte.Items.Add(IconPack.MatteLabels[i]);
+            _iconMatte.UiScale = _uiScale;
+            _iconMatte.SetBounds(S(98), S(436), S(150), S(32));
+            _iconImport.Text = "导入图标";
+            _iconImport.SetBounds(S(256), S(436), S(132), S(32));
+            _iconImport.Click += delegate { ChooseIconImport(); };
+            _iconReset.Text = "恢复默认";
+            _iconReset.SetBounds(S(396), S(436), S(132), S(32));
+            _iconReset.Click += delegate { ResetIcon(); };
+            _iconStatus.SetBounds(S(36), S(480), S(492), S(18));
+            _iconStatus.ForeColor = MutedColor;
+            _iconStatus.Font = TextFont(8.5f);
+            _iconStatus.AutoEllipsis = true;
+            Label iconHint = new Label();
+            iconHint.Text = "导入后立即生效，可随时「恢复默认」回到内置矢量图标。";
+            iconHint.ForeColor = FaintColor;
+            iconHint.Font = TextFont(8.5f);
+            iconHint.SetBounds(S(36), S(504), S(492), S(18));
+            _iconPreview.SetBounds(S(544), S(372), S(300), S(170));
+            _iconPreview.UiScale = _uiScale;
+
+            // ---------------- 卡片三:AI 提示词 ----------------
+            SectionGlyph promptGlyph = AddSectionTitle(2, 2, "AI 生图提示词", "下方为中文预览；改主题与主色会同步更新");
+            _copyZh.Text = "复制中文 Prompt";
+            _copyZh.SetBounds(S(622), S(580), S(108), S(28));
+            _copyZh.Click += delegate { CopyPrompt(false); };
+            _copyEn.Text = "复制英文 Prompt";
+            _copyEn.SetBounds(S(736), S(580), S(108), S(28));
+            _copyEn.Click += delegate { CopyPrompt(true); };
+            _toolTip.SetToolTip(_copyZh, "适配即梦 / 豆包 / 可灵");
+            _toolTip.SetToolTip(_copyEn, "适配 Midjourney / Flux");
+
             _modeWallpaper.Text = "壁纸提示词";
-            _modeWallpaper.SetBounds(S(600), S(518), S(120), S(28));
+            _modeWallpaper.SetBounds(S(36), S(612), S(92), S(26));
             _modeWallpaper.Click += delegate { SetPromptMode(0); };
             _modeIcon.Text = "图标徽章";
-            _modeIcon.SetBounds(S(728), S(518), S(120), S(28));
+            _modeIcon.SetBounds(S(132), S(612), S(92), S(26));
             _modeIcon.Click += delegate { SetPromptMode(1); };
 
             for (int i = 0; i < SkinPrompt.Presets.Length && i < _presetButtons.Length; i++)
@@ -171,127 +249,59 @@ namespace KeyMouseStats
                 int index = i;
                 Button button = new DarkButton();
                 button.Text = SkinPrompt.Presets[i].Name;
-                button.SetBounds(S(24 + i * 208), S(550), S(200), S(28));
+                button.SetBounds(S(236 + i * 154), S(612), S(146), S(26));
                 button.Click += delegate { ApplyPreset(index); };
                 _presetButtons[i] = button;
             }
 
             Label subjectLabel = new Label();
             subjectLabel.Text = "画面主题";
-            subjectLabel.SetBounds(S(24), S(586), S(62), S(20));
-            _subject.SetBounds(S(88), S(582), S(424), S(28));
+            subjectLabel.ForeColor = MutedColor;
+            subjectLabel.SetBounds(S(36), S(648), S(56), S(18));
+            _subject.Font = TextFont(9f);
+            _subjectField.UiScale = _uiScale;
+            _subjectField.SetBounds(S(96), S(642), S(330), S(30));
+            _subjectField.Attach(_subject);
             Label colorLabel = new Label();
             colorLabel.Text = "主色调";
-            colorLabel.SetBounds(S(24), S(620), S(62), S(20));
-            _colors.SetBounds(S(88), S(616), S(424), S(28));
-            Label editHint = new Label();
-            editHint.Text = "直接修改主题与主色关键词，预览与两个复制按钮会同步更新。";
-            editHint.ForeColor = MutedColor;
-            editHint.SetBounds(S(524), S(582), S(332), S(62));
+            colorLabel.ForeColor = MutedColor;
+            colorLabel.SetBounds(S(440), S(648), S(48), S(18));
+            _colors.Font = TextFont(9f);
+            _colorsField.UiScale = _uiScale;
+            _colorsField.SetBounds(S(492), S(642), S(352), S(30));
+            _colorsField.Attach(_colors);
 
-            _copyZh.Text = "复制中文 Prompt";
-            _copyZh.SetBounds(S(24), S(650), S(240), S(30));
-            _copyZh.Click += delegate { CopyPrompt(false); };
-            _copyEn.Text = "复制英文 Prompt";
-            _copyEn.SetBounds(S(272), S(650), S(240), S(30));
-            _copyEn.Click += delegate { CopyPrompt(true); };
-            _toolTip.SetToolTip(_copyZh, "适配即梦 / 豆包 / 可灵");
-            _toolTip.SetToolTip(_copyEn, "适配 Midjourney / Flux");
-            _status.SetBounds(S(524), S(654), S(332), S(22));
-            _status.ForeColor = MutedColor;
-            _status.AutoEllipsis = true;
-
-            Label previewLabel = new Label();
-            previewLabel.Text = "中文预览";
-            previewLabel.ForeColor = MutedColor;
-            previewLabel.SetBounds(S(24), S(684), S(200), S(18));
-
-            _previewPanel.SetBounds(S(24), S(704), S(832), S(66));
-            _previewPanel.BackColor = InputBg;
-            _previewPanel.Padding = new Padding(S(8), S(6), S(8), S(6));
-            _previewPanel.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                Panel panel = (Panel)sender;
-                if (panel.ClientSize.Width <= 0 || panel.ClientSize.Height <= 0) return;
-                using (Pen border = new Pen(LineColor, 1f))
-                    e.Graphics.DrawRectangle(border, 0, 0, panel.ClientSize.Width - 1, panel.ClientSize.Height - 1);
-            };
-            _preview.BorderStyle = BorderStyle.None;
-            _preview.BackColor = InputBg;
-            _preview.ForeColor = TextColor;
-            _preview.Font = new Font("Microsoft YaHei UI", 8f * _fontScale);
+            _preview.Font = TextFont(8f);
             _preview.Multiline = true;
             _preview.ReadOnly = true;
             _preview.ScrollBars = ScrollBars.None;
-            _preview.Dock = DockStyle.Fill;
-            _previewPanel.Controls.Add(_preview);
+            _previewPanel.UiScale = _uiScale;
+            _previewPanel.SetBounds(S(36), S(678), S(808), S(72));
+            _previewPanel.Attach(_preview);
 
-            Label iconTitle = new Label();
-            iconTitle.Text = "图标与徽章自由搭配";
-            iconTitle.Font = new Font("Microsoft YaHei UI", 11f * _fontScale, FontStyle.Bold);
-            iconTitle.SetBounds(S(24), S(308), S(500), S(28));
-            Label iconSlotLabel = new Label();
-            iconSlotLabel.Text = "槽位";
-            iconSlotLabel.ForeColor = MutedColor;
-            iconSlotLabel.SetBounds(S(24), S(348), S(52), S(20));
-            for (int i = 0; i < IconPack.SlotLabels.Length; i++) _iconSlot.Items.Add(IconPack.SlotLabels[i]);
-            _iconSlot.UiScale = _uiScale;
-            _iconSlot.SetBounds(S(78), S(344), S(142), S(28));
-            _iconSlot.SelectedIndexChanged += delegate { OnIconSlotChanged(); };
-            Label iconStyleLabel = new Label();
-            iconStyleLabel.Text = "风格";
-            iconStyleLabel.ForeColor = MutedColor;
-            iconStyleLabel.SetBounds(S(228), S(348), S(40), S(20));
-            for (int i = 0; i < IconPack.Styles.Length; i++) _iconStyle.Items.Add(IconPack.Styles[i].Name);
-            _iconStyle.Items.Add("自定义图片");
-            _iconStyle.UiScale = _uiScale;
-            _iconStyle.SetBounds(S(270), S(344), S(160), S(28));
-            _iconStyle.SelectedIndexChanged += delegate { OnIconStyleChanged(); };
-            _iconApplyAll.Text = "应用到全部槽位";
-            _iconApplyAll.SetBounds(S(438), S(344), S(118), S(28));
-            _iconApplyAll.Click += delegate { ApplyIconStyleToAll(); };
-            Label iconMatteLabel = new Label();
-            iconMatteLabel.Text = "导入抠图";
-            iconMatteLabel.ForeColor = MutedColor;
-            iconMatteLabel.SetBounds(S(24), S(386), S(54), S(20));
-            for (int i = 0; i < IconPack.MatteLabels.Length; i++) _iconMatte.Items.Add(IconPack.MatteLabels[i]);
-            _iconMatte.UiScale = _uiScale;
-            _iconMatte.SetBounds(S(80), S(382), S(190), S(28));
-            _iconImport.Text = "导入图标";
-            _iconImport.SetBounds(S(278), S(382), S(112), S(28));
-            _iconImport.Click += delegate { ChooseIconImport(); };
-            _iconReset.Text = "恢复默认";
-            _iconReset.SetBounds(S(398), S(382), S(112), S(28));
-            _iconReset.Click += delegate { ResetIcon(); };
-            _iconStatus.SetBounds(S(24), S(418), S(532), S(22));
-            _iconStatus.ForeColor = MutedColor;
-            _iconStatus.AutoEllipsis = true;
-            Label iconHint = new Label();
-            iconHint.Text = "每个槽位独立生效；自定义图标会离线抠底并缓存到 themes/icons/。";
-            iconHint.ForeColor = MutedColor;
-            iconHint.SetBounds(S(24), S(444), S(532), S(20));
-            _iconPreview.SetBounds(S(576), S(340), S(280), S(176));
-            _iconPreview.UiScale = _uiScale;
-
-            _close.Text = "完成";
-            _close.SetBounds(S(748), S(12), S(108), S(28));
-            _close.DialogResult = DialogResult.OK;
+            // ---------------- 底部状态条 ----------------
+            _status.Text = "就绪";
+            _status.SetBounds(S(24), S(772), S(560), S(16));
+            _status.ForeColor = MutedColor;
+            _status.Font = TextFont(8.5f);
+            _status.AutoEllipsis = true;
             Label closeHint = new Label();
-            closeHint.Text = "切换壁纸与图标会立即生效；关闭后主界面自动刷新。";
-            closeHint.ForeColor = MutedColor;
-            closeHint.Font = new Font("Microsoft YaHei UI", 8f * _fontScale);
-            closeHint.SetBounds(S(24), S(774), S(700), S(14));
+            closeHint.Text = "切换后立即生效，关闭即刷新主界面";
+            closeHint.ForeColor = FaintColor;
+            closeHint.Font = TextFont(8.5f);
+            closeHint.TextAlign = ContentAlignment.MiddleRight;
+            closeHint.SetBounds(S(600), S(772), S(256), S(16));
 
             Controls.AddRange(new Control[]
             {
-                title, subtitle, galleryTitle, _gallery, _current, dimTitle, _dim, _dimValue, dimHint,
-                _delete, _openFolder, promptTitle, _modeWallpaper, _modeIcon,
-                _presetButtons[0], _presetButtons[1], _presetButtons[2], _presetButtons[3],
-                subjectLabel, _subject, colorLabel, _colors, editHint,
-                _copyZh, _copyEn, _status, previewLabel, _previewPanel,
-                iconTitle, iconSlotLabel, _iconSlot, iconStyleLabel, _iconStyle, _iconApplyAll,
+                title, subtitle, _close,
+                wallGlyph, _gallery, _current, dimTitle, _dimValue, _dim, dimHint, _delete, _openFolder,
+                iconGlyph, iconSlotLabel, _iconSlot, iconStyleLabel, _iconStyle, _iconApplyAll,
                 iconMatteLabel, _iconMatte, _iconImport, _iconReset, _iconStatus, iconHint, _iconPreview,
-                _close, closeHint
+                promptGlyph, _modeWallpaper, _modeIcon,
+                _presetButtons[0], _presetButtons[1], _presetButtons[2], _presetButtons[3],
+                subjectLabel, _subjectField, colorLabel, _colorsField, _copyZh, _copyEn, _previewPanel,
+                _status, closeHint
             });
             Controls.AddRange(_scopeButtons);
             Controls.Add(_restoreScope);
@@ -306,7 +316,24 @@ namespace KeyMouseStats
             _delete.Click += delegate { DeleteCurrent(); };
             _openFolder.Click += delegate { OpenThemeFolder(); };
 
-            ApplyDarkStyle(this);
+            ApplyThemeStyle(this);
+            // 卡片内的控件落在 PanelFill 上,标签直接用实底;卡片外仍走透明采样拿到渐变。
+            foreach (Control control in Controls)
+            {
+                DarkButton scaled = control as DarkButton;
+                if (scaled != null) scaled.UiScale = _uiScale;
+                if (!InsideCard(control)) continue;
+                Label label = control as Label;
+                if (label != null) label.BackColor = PanelBg;
+                DarkButton button = control as DarkButton;
+                if (button != null) button.BackdropColor = PanelBg;
+                DarkSelect select = control as DarkSelect;
+                if (select != null) select.BackdropColor = PanelBg;
+                DimSlider slider = control as DimSlider;
+                if (slider != null) slider.BackdropColor = PanelBg;
+                SkinGallery gallery = control as SkinGallery;
+                if (gallery != null) gallery.BackdropColor = PanelBg;
+            }
             ApplyPreset(0);
             SetScope(0);
             SetPromptMode(0);
@@ -317,6 +344,45 @@ namespace KeyMouseStats
             RefreshIconEditor();
             RefreshGallery();
             UpdatePresetStyles();
+        }
+
+        /// <summary>卡片标题:强调色图标块 + 粗体标题 + 一行灰字说明。</summary>
+        private SectionGlyph AddSectionTitle(int cardIndex, int kind, string name, string hint)
+        {
+            Rectangle card = _cards[cardIndex];
+            int pad = S(UiPrimitives.Metrics.SpaceLg);
+            int gap = S(UiPrimitives.Metrics.SpaceSm);
+            int glyphSize = S(22);
+            int top = card.Top + pad;
+            SectionGlyph glyph = new SectionGlyph();
+            glyph.Kind = kind;
+            glyph.UiScale = _uiScale;
+            glyph.SetBounds(card.Left + pad, top + S(1), glyphSize, glyphSize);
+            _glyphs.Add(glyph);
+
+            Label nameLabel = new Label();
+            nameLabel.Text = name;
+            nameLabel.Font = TextFont(10.5f, FontStyle.Bold);
+            int nameWidth = TextRenderer.MeasureText(name, nameLabel.Font).Width + S(6);
+            nameLabel.SetBounds(card.Left + pad + glyphSize + gap, top, nameWidth, S(24));
+
+            Label hintLabel = new Label();
+            hintLabel.Text = hint;
+            hintLabel.ForeColor = FaintColor;
+            hintLabel.Font = TextFont(8.5f);
+            hintLabel.SetBounds(nameLabel.Right + gap, top + S(2), S(420), S(20));
+
+            Controls.Add(nameLabel);
+            Controls.Add(hintLabel);
+            return glyph;
+        }
+
+        private bool InsideCard(Control control)
+        {
+            Point center = new Point(control.Left + control.Width / 2, control.Top + control.Height / 2);
+            foreach (Rectangle card in _cards)
+                if (card.Contains(center)) return true;
+            return false;
         }
 
         [DllImport("dwmapi.dll")]
@@ -345,8 +411,42 @@ namespace KeyMouseStats
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             if (ClientRectangle.Width <= 0 || ClientRectangle.Height <= 0) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             using (LinearGradientBrush brush = new LinearGradientBrush(ClientRectangle, ShellBg, ShellBg2, 90f))
-                e.Graphics.FillRectangle(brush, ClientRectangle);
+                g.FillRectangle(brush, ClientRectangle);
+
+            foreach (Rectangle card in _cards)
+            {
+                using (GraphicsPath path = UiPrimitives.RoundedRect(card.X, card.Y, card.Width - 1f, card.Height - 1f, S(12)))
+                {
+                    using (SolidBrush fill = new SolidBrush(PanelBg)) g.FillPath(fill, path);
+                    using (Pen pen = new Pen(PanelEdge, 1f)) g.DrawPath(pen, path);
+                }
+                // 顶部一道渐隐的高光,让卡片有受光面而不是一块死平的色块。
+                Rectangle shine = new Rectangle(card.X + S(18), card.Y + 1, card.Width - S(36), 1);
+                if (shine.Width > 0)
+                    using (LinearGradientBrush glow = new LinearGradientBrush(shine,
+                        Color.FromArgb(0, 255, 255, 255), Color.FromArgb(30, 255, 255, 255), 0f))
+                    {
+                        ColorBlend blend = new ColorBlend(3);
+                        blend.Colors = new Color[]
+                        {
+                            Color.FromArgb(0, 255, 255, 255),
+                            Color.FromArgb(30, 255, 255, 255),
+                            Color.FromArgb(0, 255, 255, 255)
+                        };
+                        blend.Positions = new float[] { 0f, 0.5f, 1f };
+                        glow.InterpolationColors = blend;
+                        g.FillRectangle(glow, shine);
+                    }
+            }
+
+            // 底部状态条与内容区之间的分隔线。
+            int footerY = S(768);
+            if (footerY < ClientRectangle.Height)
+                using (Pen rule = new Pen(Color.FromArgb(120, PanelEdge), 1f))
+                    g.DrawLine(rule, S(24), footerY, ClientRectangle.Width - S(24), footerY);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -358,9 +458,24 @@ namespace KeyMouseStats
             base.OnFormClosed(e);
         }
 
-        private int S(int value)
+        private int S(float value)
         {
             return (int)Math.Round(value * _uiScale);
+        }
+
+        private Font TextFont(float pt)
+        {
+            return TextFont(pt, FontStyle.Regular);
+        }
+
+        private Font TextFont(float pt, FontStyle style)
+        {
+            return UiPrimitives.Metrics.TextFont(pt, _uiScale, style);
+        }
+
+        private Font NumberFont(float pt, FontStyle style)
+        {
+            return UiPrimitives.Metrics.NumberFont(pt, _uiScale, style);
         }
 
         private static float DetectSystemScale()
@@ -398,7 +513,7 @@ namespace KeyMouseStats
             }
         }
 
-        private void ApplyDarkStyle(Control parent)
+        private void ApplyThemeStyle(Control parent)
         {
             foreach (Control control in parent.Controls)
             {
@@ -406,7 +521,7 @@ namespace KeyMouseStats
                 if (label != null)
                 {
                     label.BackColor = Color.Transparent;
-                    if (label.ForeColor != MutedColor) label.ForeColor = TextColor;
+                    if (label.ForeColor != MutedColor && label.ForeColor != FaintColor) label.ForeColor = TextColor;
                 }
                 Button button = control as Button;
                 if (button != null)
@@ -419,26 +534,16 @@ namespace KeyMouseStats
                     button.UseVisualStyleBackColor = false;
                     button.Cursor = Cursors.Hand;
                 }
-                TextBox textBox = control as TextBox;
-                if (textBox != null)
-                {
-                    textBox.BackColor = InputBg;
-                    textBox.ForeColor = TextColor;
-                    textBox.BorderStyle = textBox == _preview ? BorderStyle.None : BorderStyle.FixedSingle;
-                }
+                // 文本框一律由 FieldPanel 接管:这里不能再把 BorderStyle 改回原生方框。
                 DarkSelect select = control as DarkSelect;
                 if (select != null) select.ForeColor = TextColor;
-                ApplyDarkStyle(control);
+                ApplyThemeStyle(control);
             }
         }
 
         private static Color Accent
         {
-            get
-            {
-                ArtTheme theme = CustomThemeStore.ActiveTheme;
-                return theme == null ? Color.FromArgb(110, 168, 255) : theme.Accent;
-            }
+            get { return ArtTheme.Current.Accent; }
         }
 
         private void ApplyPreset(int index)
@@ -481,10 +586,8 @@ namespace KeyMouseStats
                     button.Text = SkinPrompt.Presets[i].Name;
                 }
             }
-            _modeWallpaper.BackColor = _promptMode == 0 ? ArtTheme.Mix(RaisedBg, Accent, 0.30) : RaisedBg;
-            _modeIcon.BackColor = _promptMode == 1 ? ArtTheme.Mix(RaisedBg, Accent, 0.30) : RaisedBg;
-            _modeWallpaper.FlatAppearance.BorderColor = _promptMode == 0 ? Accent : LineColor;
-            _modeIcon.FlatAppearance.BorderColor = _promptMode == 1 ? Accent : LineColor;
+            SetSelected(_modeWallpaper, _promptMode == 0);
+            SetSelected(_modeIcon, _promptMode == 1);
             ApplyPreset(0);
         }
 
@@ -496,10 +599,17 @@ namespace KeyMouseStats
                 if (button == null) continue;
                 bool visible = _promptMode == 0 || i < SkinPrompt.IconPresets.Length;
                 button.Visible = visible;
-                bool selected = visible && i == _presetIndex;
-                button.BackColor = selected ? ArtTheme.Mix(RaisedBg, Accent, 0.30) : RaisedBg;
-                button.FlatAppearance.BorderColor = selected ? Accent : LineColor;
+                SetSelected(button, visible && i == _presetIndex);
             }
+        }
+
+        /// <summary>分段控件的选中态:强调色实底 + 深色字,和主操作按钮同一套语言。</summary>
+        private static void SetSelected(Button button, bool selected)
+        {
+            DarkButton dark = button as DarkButton;
+            if (dark == null) return;
+            dark.Tone = selected ? ButtonTone.Primary : ButtonTone.Normal;
+            dark.Invalidate();
         }
 
         private void UpdatePromptPreview()
@@ -525,9 +635,7 @@ namespace KeyMouseStats
             {
                 Button button = _scopeButtons[i];
                 if (button == null) continue;
-                bool selected = i == _scopeIndex;
-                button.BackColor = selected ? ArtTheme.Mix(RaisedBg, Accent, 0.30) : RaisedBg;
-                button.FlatAppearance.BorderColor = selected ? Accent : LineColor;
+                SetSelected(button, i == _scopeIndex);
             }
             _restoreScope.Enabled = _scopeIndex > 0 && CustomThemeStore.IsPageBound(_scopeIndex - 1);
         }
@@ -869,6 +977,156 @@ namespace KeyMouseStats
             _syncingDim = false;
             UpdateScopeStyles();
             UpdatePresetStyles();
+            foreach (SectionGlyph glyph in _glyphs) glyph.Invalidate();
+        }
+
+        internal enum ButtonTone { Normal, Primary, Danger }
+
+        /// <summary>卡片标题前的图标块:淡强调色底 + 强调色矢量图标。</summary>
+        private sealed class SectionGlyph : Control
+        {
+            internal int Kind;
+            internal float UiScale = 1f;
+
+            internal SectionGlyph()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                    | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs e)
+            {
+                using (SolidBrush brush = new SolidBrush(PanelBg)) e.Graphics.FillRectangle(brush, ClientRectangle);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath path = UiPrimitives.RoundedRect(0, 0, Width - 1f, Height - 1f, Math.Max(3f, 6f * UiScale)))
+                using (SolidBrush tile = new SolidBrush(ArtTheme.Mix(PanelBg, Accent, 0.22)))
+                    g.FillPath(tile, path);
+
+                float u = Width / 16f;
+                float ox = (Width - 16f * u) / 2f;
+                float oy = (Height - 16f * u) / 2f;
+                using (Pen pen = new Pen(Accent, Math.Max(1.2f, 1.3f * UiScale)))
+                using (SolidBrush dot = new SolidBrush(Accent))
+                {
+                    pen.LineJoin = LineJoin.Round;
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    if (Kind == 0)
+                    {
+                        // 壁纸:相框 + 远山 + 太阳
+                        using (GraphicsPath frame = UiPrimitives.RoundedRect(ox + 1.5f * u, oy + 3f * u, 13f * u, 10f * u, 1.6f * u))
+                            g.DrawPath(pen, frame);
+                        g.DrawLines(pen, new PointF[]
+                        {
+                            new PointF(ox + 2.6f * u, oy + 11f * u),
+                            new PointF(ox + 6f * u, oy + 7.4f * u),
+                            new PointF(ox + 8.4f * u, oy + 9.6f * u),
+                            new PointF(ox + 10.8f * u, oy + 7.2f * u),
+                            new PointF(ox + 13.4f * u, oy + 9.8f * u)
+                        });
+                        g.FillEllipse(dot, ox + 10.4f * u, oy + 4.4f * u, 2.2f * u, 2.2f * u);
+                    }
+                    else if (Kind == 1)
+                    {
+                        // 图标:2×2 圆角方块
+                        for (int i = 0; i < 4; i++)
+                        {
+                            float x = ox + (i % 2 == 0 ? 2f : 8.6f) * u;
+                            float y = oy + (i / 2 == 0 ? 2f : 8.6f) * u;
+                            using (GraphicsPath cell = UiPrimitives.RoundedRect(x, y, 5.4f * u, 5.4f * u, 1.5f * u))
+                                g.DrawPath(pen, cell);
+                        }
+                    }
+                    else
+                    {
+                        // AI:一大一小两颗四角星
+                        using (GraphicsPath big = Sparkle(ox + 6.8f * u, oy + 8.2f * u, 5.6f * u)) g.FillPath(dot, big);
+                        using (GraphicsPath small = Sparkle(ox + 12.4f * u, oy + 3.6f * u, 2.6f * u)) g.FillPath(dot, small);
+                    }
+                }
+            }
+
+            private static GraphicsPath Sparkle(float cx, float cy, float r)
+            {
+                float k = r * 0.24f;
+                GraphicsPath path = new GraphicsPath();
+                path.AddPolygon(new PointF[]
+                {
+                    new PointF(cx, cy - r), new PointF(cx + k, cy - k),
+                    new PointF(cx + r, cy), new PointF(cx + k, cy + k),
+                    new PointF(cx, cy + r), new PointF(cx - k, cy + k),
+                    new PointF(cx - r, cy), new PointF(cx - k, cy - k)
+                });
+                path.CloseFigure();
+                return path;
+            }
+        }
+
+        /// <summary>圆角输入框外壳:自绘底与描边,内部挂无边框 TextBox,不再是原生方框。</summary>
+        private sealed class FieldPanel : Panel
+        {
+            internal float UiScale = 1f;
+            private TextBox _box;
+            private bool _focused;
+
+            internal FieldPanel()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                    | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            }
+
+            internal void Attach(TextBox box)
+            {
+                _box = box;
+                box.BorderStyle = BorderStyle.None;
+                box.BackColor = InputBg;
+                box.ForeColor = TextColor;
+                box.GotFocus += delegate { _focused = true; Invalidate(); };
+                box.LostFocus += delegate { _focused = false; Invalidate(); };
+                Controls.Add(box);
+                LayoutBox();
+            }
+
+            protected override void OnResize(EventArgs e)
+            {
+                base.OnResize(e);
+                LayoutBox();
+            }
+
+            private void LayoutBox()
+            {
+                if (_box == null) return;
+                int padX = Math.Max(3, (int)Math.Round(9f * UiScale));
+                if (_box.Multiline)
+                {
+                    int padY = Math.Max(2, (int)Math.Round(4f * UiScale));
+                    _box.SetBounds(padX, padY, Math.Max(1, Width - padX * 2), Math.Max(1, Height - padY * 2));
+                }
+                else
+                {
+                    int height = _box.PreferredHeight;
+                    _box.SetBounds(padX, Math.Max(1, (Height - height) / 2), Math.Max(1, Width - padX * 2), height);
+                }
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs e)
+            {
+                using (SolidBrush brush = new SolidBrush(PanelBg)) e.Graphics.FillRectangle(brush, ClientRectangle);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath path = UiPrimitives.RoundedRect(0, 0, Width - 1f, Height - 1f, Math.Max(2f, 7f * UiScale)))
+                {
+                    using (SolidBrush fill = new SolidBrush(InputBg)) e.Graphics.FillPath(fill, path);
+                    using (Pen pen = new Pen(_focused ? Accent : LineColor, 1f)) e.Graphics.DrawPath(pen, path);
+                }
+            }
         }
 
         /// <summary>四槽位 2×2 实时预览。只读 IconPack 内存位图 / 矢量,不读写文件。</summary>
@@ -879,7 +1137,7 @@ namespace KeyMouseStats
             {
                 SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                     | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-                BackColor = PanelBg;
+                BackColor = InputBg;
             }
 
             private int S(int value)
@@ -891,7 +1149,7 @@ namespace KeyMouseStats
             {
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (SolidBrush bg = new SolidBrush(PanelBg)) g.FillRectangle(bg, ClientRectangle);
+                using (SolidBrush bg = new SolidBrush(InputBg)) g.FillRectangle(bg, ClientRectangle);
                 using (Pen edge = new Pen(LineColor)) g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
                 TextRenderer.DrawText(g, "实时预览 · 4 槽位", Font,
                     new Rectangle(S(12), S(6), Width - S(24), S(20)), MutedColor,
@@ -899,12 +1157,12 @@ namespace KeyMouseStats
                 for (int i = 0; i < IconPack.SlotKeys.Length; i++)
                 {
                     int col = i % 2, row = i / 2;
-                    RectangleF cell = new RectangleF(S(8 + col * 134), S(30 + row * 68), S(130), S(62));
-                    using (SolidBrush cellBg = new SolidBrush(InputBg))
+                    RectangleF cell = new RectangleF(S(8 + col * 146), S(30 + row * 69), S(138), S(63));
+                    using (SolidBrush cellBg = new SolidBrush(PanelBg))
                         g.FillRectangle(cellBg, cell);
                     using (Pen cellEdge = new Pen(LineColor))
                         g.DrawRectangle(cellEdge, cell.X, cell.Y, cell.Width - 1, cell.Height - 1);
-                    RectangleF rect = new RectangleF(cell.X + S(7), cell.Y + S(13), S(34), S(34));
+                    RectangleF rect = new RectangleF(cell.X + S(8), cell.Y + S(16), S(30), S(30));
                     if (!IconPack.Draw(g, IconPack.SlotKeys[i], i, rect, Accent, TextColor))
                     {
                         using (Pen ring = new Pen(Accent, 1.4f))
@@ -914,11 +1172,11 @@ namespace KeyMouseStats
                             g.FillEllipse(dot, rect.X + rect.Width / 2f - 2, rect.Y + rect.Height / 2f - 2, 4, 4);
                         }
                     }
-                    Rectangle label = new Rectangle((int)cell.X + S(44), (int)cell.Y + S(9),
-                        (int)cell.Width - S(48), S(19));
+                    Rectangle label = new Rectangle((int)cell.X + S(44), (int)cell.Y + S(11),
+                        (int)cell.Width - S(50), S(20));
                     TextRenderer.DrawText(g, IconPack.SlotLabels[i], Font, label, TextColor,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                    Rectangle style = new Rectangle(label.X, label.Y + S(20), label.Width, S(18));
+                    Rectangle style = new Rectangle(label.X, label.Y + S(21), label.Width, S(18));
                     TextRenderer.DrawText(g, ShortStyle(IconPack.StyleKeyCached(IconPack.SlotKeys[i])), Font, style, MutedColor,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 }
@@ -941,6 +1199,13 @@ namespace KeyMouseStats
             private bool _hover;
             private bool _pressed;
 
+            /// <summary>落在卡片上时由窗体指定实底,空值时仍按窗体渐变推算。</summary>
+            internal Color BackdropColor = Color.Empty;
+            /// <summary>主操作 / 普通 / 危险,决定填充与描边。</summary>
+            internal ButtonTone Tone = ButtonTone.Normal;
+            /// <summary>圆角随窗体缩放,否则高分屏上按钮会比同排控件更方。</summary>
+            internal float UiScale = 1f;
+
             internal DarkButton()
             {
                 SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
@@ -955,6 +1220,7 @@ namespace KeyMouseStats
 
             private Color Backdrop()
             {
+                if (!BackdropColor.IsEmpty) return BackdropColor;
                 Control parent = Parent;
                 if (parent == null || parent.ClientSize.Height <= 0) return ShellBg;
                 double position = (Top + Height / 2.0) / parent.ClientSize.Height;
@@ -964,43 +1230,59 @@ namespace KeyMouseStats
             protected override void OnPaint(PaintEventArgs e)
             {
                 Graphics g = e.Graphics;
-                Color backdrop = Backdrop();
-                g.Clear(backdrop);
+                g.Clear(Backdrop());
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                Color fill = BackColor;
-                Color border = FlatAppearance.BorderColor;
+
+                Color fill, border, ink;
                 if (!Enabled)
                 {
                     fill = DisabledFill;
                     border = DisabledBorder;
+                    ink = DisabledText;
                 }
-                else if (_pressed)
+                else if (Tone == ButtonTone.Primary)
                 {
-                    fill = FlatAppearance.MouseDownBackColor.IsEmpty
-                        ? ArtTheme.Mix(BackColor, Accent, 0.36) : FlatAppearance.MouseDownBackColor;
-                    border = Accent;
+                    Color accent = Accent;
+                    fill = _pressed ? ArtTheme.Mix(accent, Color.Black, 0.20)
+                        : _hover ? ArtTheme.Mix(accent, Color.White, 0.16) : accent;
+                    border = fill;
+                    ink = ArtTheme.Current.OnAccent;
                 }
-                else if (_hover)
+                else if (Tone == ButtonTone.Danger)
                 {
-                    fill = FlatAppearance.MouseOverBackColor.IsEmpty
-                        ? ArtTheme.Mix(BackColor, Accent, 0.22) : FlatAppearance.MouseOverBackColor;
+                    fill = _pressed ? ArtTheme.Mix(RaisedBg, DangerColor, 0.30)
+                        : _hover ? ArtTheme.Mix(RaisedBg, DangerColor, 0.18) : RaisedBg;
+                    border = ArtTheme.Mix(LineColor, DangerColor, _hover || _pressed ? 0.80 : 0.42);
+                    ink = DangerColor;
                 }
-                Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (GraphicsPath path = Rounded(rect, 6f))
+                else
+                {
+                    fill = BackColor;
+                    border = FlatAppearance.BorderColor;
+                    if (_pressed)
+                    {
+                        fill = ArtTheme.Mix(BackColor, Accent, 0.36);
+                        border = Accent;
+                    }
+                    else if (_hover)
+                    {
+                        fill = ArtTheme.Mix(BackColor, Accent, 0.22);
+                    }
+                    ink = ForeColor;
+                }
+
+                float radius = 6f * UiScale;
+                using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, Width - 1f, Height - 1f, radius))
                 {
                     using (SolidBrush brush = new SolidBrush(fill)) g.FillPath(brush, path);
                     using (Pen pen = new Pen(border, 1f)) g.DrawPath(pen, path);
                 }
-                Color text = Enabled ? ForeColor : DisabledText;
-                TextRenderer.DrawText(g, Text, Font, new Rectangle(2, 0, Width - 4, Height), text,
+                TextRenderer.DrawText(g, Text, Font, new Rectangle(2, 0, Width - 4, Height), ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                     | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 if (Focused && Enabled)
-                    using (Pen focus = new Pen(Color.FromArgb(110, TextColor), 1f))
-                    {
-                        focus.DashStyle = DashStyle.Dot;
-                        g.DrawRectangle(focus, 3, 3, Width - 7, Height - 7);
-                    }
+                    UiPrimitives.FocusRing(g, new RectangleF(3f, 3f, Width - 7f, Height - 7f),
+                        Math.Max(1f, radius - 3f), InsightSemanticColors.Current.InteractionFocus);
             }
 
             protected override void OnMouseEnter(EventArgs e)
@@ -1039,20 +1321,6 @@ namespace KeyMouseStats
                 Cursor = Enabled ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
-
-            private static GraphicsPath Rounded(Rectangle rect, float radius)
-            {
-                GraphicsPath path = new GraphicsPath();
-                float d = Math.Max(2f, radius * 2f);
-                if (d > rect.Width) d = rect.Width;
-                if (d > rect.Height) d = rect.Height;
-                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                return path;
-            }
         }
 
         /// <summary>紧凑深色下拉选择器。完全自绘,不再出现原生 ComboBox 的白色按钮方块。</summary>
@@ -1062,6 +1330,8 @@ namespace KeyMouseStats
             internal event EventHandler SelectedIndexChanged;
             internal float UiScale = 1f;
             internal bool FollowAppTheme { get; set; }
+            /// <summary>落在卡片上时由窗体指定实底,空值时仍按窗体渐变推算。</summary>
+            internal Color BackdropColor = Color.Empty;
             private int _selectedIndex = -1;
             private bool _hover;
             private bool _pressed;
@@ -1150,6 +1420,7 @@ namespace KeyMouseStats
 
             private Color Backdrop()
             {
+                if (!BackdropColor.IsEmpty) return BackdropColor;
                 if (FollowAppTheme) return Parent == null ? ArtTheme.Current.Background : Parent.BackColor;
                 Control parent = Parent;
                 if (parent == null || parent.ClientSize.Height <= 0) return ShellBg;
@@ -1449,6 +1720,8 @@ namespace KeyMouseStats
         {
             internal event EventHandler ValueChanged;
             internal float UiScale = 1f;
+            /// <summary>落在卡片上时由窗体指定实底,空值时仍按窗体渐变推算。</summary>
+            internal Color BackdropColor = Color.Empty;
             internal int Minimum = CustomThemeStore.MinimumDim;
             internal int Maximum = CustomThemeStore.MaximumDim;
             internal int Step = 5;
@@ -1486,6 +1759,7 @@ namespace KeyMouseStats
 
             private Color Backdrop()
             {
+                if (!BackdropColor.IsEmpty) return BackdropColor;
                 Control parent = Parent;
                 if (parent == null || parent.ClientSize.Height <= 0) return ShellBg;
                 double position = (Top + Height / 2.0) / parent.ClientSize.Height;
@@ -1501,8 +1775,8 @@ namespace KeyMouseStats
                 int trackHeight = Math.Max(3, S(4));
                 int centerY = Height / 2;
                 Rectangle track = new Rectangle(pad, centerY - trackHeight / 2, Math.Max(1, Width - pad * 2), trackHeight);
-                using (GraphicsPath path = Rounded(track, trackHeight / 2f))
-                using (SolidBrush brush = new SolidBrush(Color.FromArgb(58, 72, 90)))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(track.X, track.Y, track.Width, track.Height, trackHeight / 2f))
+                using (SolidBrush brush = new SolidBrush(LineColor))
                     e.Graphics.FillPath(brush, path);
 
                 double fraction = (Value - Minimum) / (double)(Maximum - Minimum);
@@ -1512,13 +1786,13 @@ namespace KeyMouseStats
                 if (fillWidth > 0)
                 {
                     Rectangle fill = new Rectangle(track.X, track.Y, fillWidth, track.Height);
-                    using (GraphicsPath path = Rounded(fill, track.Height / 2f))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(fill.X, fill.Y, fill.Width, fill.Height, track.Height / 2f))
                     using (SolidBrush brush = new SolidBrush(Enabled ? Accent : MutedColor))
                         e.Graphics.FillPath(brush, path);
                 }
 
-                // 50 / 55 / ... / 85 的细刻度,让步进在深色滑轨上仍然可读。
-                using (SolidBrush tick = new SolidBrush(Color.FromArgb(70, 88, 108)))
+                // 50 / 55 / ... / 85 的细刻度,让步进在滑轨上仍然可读。
+                using (SolidBrush tick = new SolidBrush(ArtTheme.Mix(LineColor, MutedColor, 0.45)))
                 {
                     for (int value = Minimum; value <= Maximum; value += Step)
                     {
@@ -1536,11 +1810,8 @@ namespace KeyMouseStats
                 using (Pen edge = new Pen(backdrop, Math.Max(1f, S(2))))
                     e.Graphics.DrawEllipse(edge, thumbX - radius, centerY - radius, radius * 2, radius * 2);
                 if (Focused)
-                    using (Pen focus = new Pen(Color.FromArgb(120, TextColor), 1f))
-                    {
-                        focus.DashStyle = DashStyle.Dot;
-                        e.Graphics.DrawRectangle(focus, 0, 0, Width - 1, Height - 1);
-                    }
+                    UiPrimitives.FocusRing(e.Graphics, new RectangleF(.5f, .5f, Width - 1f, Height - 1f),
+                        UiPrimitives.Metrics.ChipRadius, InsightSemanticColors.Current.InteractionFocus);
             }
 
             protected override void OnMouseDown(MouseEventArgs e)
@@ -1593,18 +1864,6 @@ namespace KeyMouseStats
                 if (fraction > 1) fraction = 1;
                 Value = Minimum + (int)Math.Round(fraction * (Maximum - Minimum));
             }
-
-            private static GraphicsPath Rounded(Rectangle rect, float radius)
-            {
-                GraphicsPath path = new GraphicsPath();
-                float d = radius * 2;
-                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                return path;
-            }
         }
 
         /// <summary>缩略图画廊:3 列自绘卡片,末尾是「导入图片」虚线卡。</summary>
@@ -1616,6 +1875,8 @@ namespace KeyMouseStats
             internal event EventHandler ImportRequested;
             internal float UiScale = 1f;
             internal string ActiveId;
+            /// <summary>落在卡片上时由窗体指定实底,空值时仍按窗体渐变推算。</summary>
+            internal Color BackdropColor = Color.Empty;
             private string _selectedId = "";
             private int _hover = -1;
 
@@ -1647,8 +1908,8 @@ namespace KeyMouseStats
             internal void RefreshLayout()
             {
                 int rows = (Skins.Count + 1 + 2) / 3;
-                // 2 行恰好落在 200 px 画廊内,不再触发控件级纵向滚动条。
-                AutoScrollMinSize = new Size(0, rows * S(98));
+                // 2 行恰好落在 172 px 画廊内,不再触发控件级纵向滚动条。
+                AutoScrollMinSize = new Size(0, S(4) + rows * S(84));
                 Invalidate();
             }
 
@@ -1662,7 +1923,7 @@ namespace KeyMouseStats
                 {
                     int col = i % 3;
                     int row = i / 3;
-                    RectangleF card = new RectangleF(S(8) + col * S(176), S(8) + row * S(98) - scroll, S(168), S(90));
+                    RectangleF card = new RectangleF(col * S(176), S(4) + row * S(84) - scroll, S(168), S(80));
                     if (card.Bottom < 0 || card.Top > Height) continue;
                     bool import = i == Skins.Count;
                     bool active = !import && string.Equals(Skins[i].Id, ActiveId, StringComparison.Ordinal);
@@ -1673,65 +1934,96 @@ namespace KeyMouseStats
 
             private void DrawCard(Graphics g, RectangleF card, CustomThemeSkin skin, bool active, bool selected, bool hover)
             {
-                using (GraphicsPath path = Rounded(card, Sf(10f)))
-                {
-                    Color fill = active ? ArtTheme.Mix(RaisedBg, Accent, 0.18) : PanelBg;
-                    if (hover && !active) fill = ArtTheme.Mix(PanelBg, TextColor, 0.06);
-                    using (SolidBrush brush = new SolidBrush(fill)) g.FillPath(brush, path);
-                    Color border = active || selected ? Accent : hover ? MutedColor : LineColor;
-                    using (Pen pen = new Pen(border, active ? Math.Max(2f, Sf(2f)) : Math.Max(1f, Sf(1f))))
-                        g.DrawPath(pen, path);
-                }
-
                 if (skin == null)
                 {
-                    RectangleF inner = RectangleF.Inflate(card, -Sf(6f), -Sf(6f));
-                    using (GraphicsPath path = Rounded(inner, Sf(8f)))
-                    using (Pen pen = new Pen(Color.FromArgb(120, Accent), Math.Max(1f, Sf(1f))))
+                    // 导入卡:虚线框 + 圆形加号,和真实缩略图明显区分开。
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(card.X, card.Y, card.Width, card.Height, Sf(10f)))
                     {
-                        pen.DashStyle = DashStyle.Dash;
-                        g.DrawPath(pen, path);
+                        using (SolidBrush brush = new SolidBrush(hover
+                            ? ArtTheme.Mix(InputBg, Accent, 0.10) : InputBg)) g.FillPath(brush, path);
+                        using (Pen pen = new Pen(ArtTheme.Mix(LineColor, Accent, hover ? 0.75 : 0.40), Math.Max(1f, Sf(1f))))
+                        {
+                            pen.DashStyle = DashStyle.Dash;
+                            g.DrawPath(pen, path);
+                        }
                     }
                     float cx = card.X + card.Width / 2f;
-                    float cy = card.Y + card.Height / 2f - Sf(8f);
-                    using (Pen pen = new Pen(Accent, Math.Max(1.4f, Sf(1.8f))))
+                    float cy = card.Y + card.Height / 2f - Sf(10f);
+                    float ring = Sf(13f);
+                    using (Pen pen = new Pen(Accent, Math.Max(1.3f, Sf(1.6f))))
                     {
-                        g.DrawLine(pen, cx - Sf(10f), cy, cx + Sf(10f), cy);
-                        g.DrawLine(pen, cx, cy - Sf(10f), cx, cy + Sf(10f));
+                        g.DrawEllipse(pen, cx - ring, cy - ring, ring * 2f, ring * 2f);
+                        g.DrawLine(pen, cx - Sf(5.5f), cy, cx + Sf(5.5f), cy);
+                        g.DrawLine(pen, cx, cy - Sf(5.5f), cx, cy + Sf(5.5f));
                     }
-                    Rectangle text = Rectangle.Round(new RectangleF(card.X, cy + Sf(18f), card.Width, Sf(20f)));
-                    TextRenderer.DrawText(g, "导入图片", Font, text, MutedColor,
+                    Rectangle text = Rectangle.Round(new RectangleF(card.X, cy + ring + Sf(6f), card.Width, Sf(20f)));
+                    TextRenderer.DrawText(g, "导入图片", Font, text, hover ? TextColor : MutedColor,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                     return;
                 }
 
-                Rectangle thumbRect = Rectangle.Round(new RectangleF(card.X + Sf(6f), card.Y + Sf(6f),
-                    card.Width - Sf(12f), Sf(58f)));
-                Image image;
-                if (Thumbs.TryGetValue(skin.Id, out image) && image != null)
+                // 缩略图铺满整张卡,名字压在底部渐隐遮罩上,比「图 + 下方一行字」更像画廊。
+                using (GraphicsPath path = UiPrimitives.RoundedRect(card.X, card.Y, card.Width, card.Height, Sf(10f)))
                 {
-                    // Cover 裁切:短卡片也不把 16:9 缩略图压扁。
-                    double cover = Math.Max(thumbRect.Width / (double)image.Width, thumbRect.Height / (double)image.Height);
-                    float srcW = (float)(thumbRect.Width / cover);
-                    float srcH = (float)(thumbRect.Height / cover);
-                    float srcX = (image.Width - srcW) / 2f;
-                    float srcY = (image.Height - srcH) / 2f;
-                    g.DrawImage(image, thumbRect, srcX, srcY, srcW, srcH, GraphicsUnit.Pixel);
+                    g.FillPath(new SolidBrush(InputBg), path);
+                    GraphicsState state = g.Save();
+                    g.SetClip(path);
+                    Image image;
+                    if (Thumbs.TryGetValue(skin.Id, out image) && image != null)
+                    {
+                        double cover = Math.Max(card.Width / image.Width, card.Height / image.Height);
+                        float srcW = (float)(card.Width / cover);
+                        float srcH = (float)(card.Height / cover);
+                        g.DrawImage(image, Rectangle.Round(card),
+                            (image.Width - srcW) / 2f, (image.Height - srcH) / 2f, srcW, srcH, GraphicsUnit.Pixel);
+                    }
+                    else
+                    {
+                        using (SolidBrush brush = new SolidBrush(ShellBg)) g.FillRectangle(brush, card);
+                        TextRenderer.DrawText(g, "缩略图不可用", Font, Rectangle.Round(card), MutedColor,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    }
+                    float scrim = Math.Max(18f, Sf(34f));
+                    RectangleF shade = new RectangleF(card.X, card.Bottom - scrim, card.Width, scrim);
+                    // 遮罩恒定压暗,底下的壁纸缩略图什么亮度都有;所以名字墨色也必须恒定偏亮,
+                    // 不能跟着主题正文色走——浅色主题的深棕字在这条黑带上根本看不见。
+                    using (LinearGradientBrush brush = new LinearGradientBrush(shade,
+                        Color.FromArgb(0, 4, 7, 12), Color.FromArgb(215, 4, 7, 12), 90f))
+                        g.FillRectangle(brush, shade);
+                    if (hover && !active)
+                        using (SolidBrush wash = new SolidBrush(Color.FromArgb(40, Accent)))
+                            g.FillRectangle(wash, card);
+                    g.Restore(state);
+
+                    Color border = active ? Accent : selected ? ArtTheme.Mix(LineColor, Accent, 0.7) : hover ? MutedColor : LineColor;
+                    using (Pen pen = new Pen(border, active ? Math.Max(2f, Sf(2f)) : Math.Max(1f, Sf(1f))))
+                        g.DrawPath(pen, path);
                 }
-                else
-                {
-                    using (SolidBrush brush = new SolidBrush(InputBg)) g.FillRectangle(brush, thumbRect);
-                    TextRenderer.DrawText(g, "缩略图不可用", Font, thumbRect, MutedColor,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                }
-                Rectangle nameRect = Rectangle.Round(new RectangleF(card.X + Sf(8f), card.Y + Sf(66f),
+
+                Rectangle nameRect = Rectangle.Round(new RectangleF(card.X + Sf(8f), card.Bottom - Sf(22f),
                     card.Width - Sf(16f), Sf(18f)));
-                TextRenderer.DrawText(g, ReadableName(skin), Font, nameRect, active ? Accent : TextColor,
+                Color nameInk = active ? ArtTheme.Mix(Color.White, Accent, 0.35) : Color.FromArgb(240, 255, 255, 255);
+                TextRenderer.DrawText(g, ReadableName(skin), Font, nameRect, nameInk,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
                 if (active)
                 {
-                    using (SolidBrush brush = new SolidBrush(Accent))
-                        g.FillEllipse(brush, card.Right - Sf(15f), card.Y + Sf(12f), Sf(6f), Sf(6f));
+                    // 启用中:右上角一枚强调色对勾徽标。
+                    float size = Sf(16f);
+                    float bx = card.Right - size - Sf(6f), by = card.Y + Sf(6f);
+                    using (SolidBrush badge = new SolidBrush(Accent))
+                        g.FillEllipse(badge, bx, by, size, size);
+                    using (Pen check = new Pen(ArtTheme.Current.OnAccent, Math.Max(1.4f, Sf(1.7f))))
+                    {
+                        check.StartCap = check.EndCap = LineCap.Round;
+                        check.LineJoin = LineJoin.Round;
+                        g.DrawLines(check, new PointF[]
+                        {
+                            new PointF(bx + size * 0.28f, by + size * 0.52f),
+                            new PointF(bx + size * 0.44f, by + size * 0.68f),
+                            new PointF(bx + size * 0.73f, by + size * 0.36f)
+                        });
+                    }
                 }
             }
 
@@ -1757,6 +2049,12 @@ namespace KeyMouseStats
 
             private void PaintBackdrop(Graphics g)
             {
+                if (!BackdropColor.IsEmpty)
+                {
+                    using (SolidBrush brush = new SolidBrush(BackdropColor))
+                        g.FillRectangle(brush, ClientRectangle);
+                    return;
+                }
                 Control parent = Parent;
                 if (parent == null || parent.ClientSize.Height <= 0)
                 {
@@ -1808,28 +2106,16 @@ namespace KeyMouseStats
             private int IndexAt(int clientX, int clientY)
             {
                 int scroll = -AutoScrollPosition.Y;
-                int logicalY = clientY + scroll;
-                int col = (clientX - S(8)) / Math.Max(1, S(176));
-                int row = (logicalY - S(8)) / Math.Max(1, S(98));
+                int logicalY = clientY + scroll - S(4);
+                int col = clientX / Math.Max(1, S(176));
+                int row = logicalY / Math.Max(1, S(84));
                 if (col < 0 || col > 2 || row < 0) return -1;
-                int localX = clientX - (S(8) + col * S(176));
-                int localY = logicalY - (S(8) + row * S(98));
-                if (localX < 0 || localX > S(168) || localY < 0 || localY > S(90)) return -1;
+                int localX = clientX - col * S(176);
+                int localY = logicalY - row * S(84);
+                if (localX < 0 || localX > S(168) || localY < 0 || localY > S(80)) return -1;
                 int index = row * 3 + col;
                 if (index > Skins.Count) return -1;
                 return index;
-            }
-
-            private static GraphicsPath Rounded(RectangleF rect, float radius)
-            {
-                GraphicsPath path = new GraphicsPath();
-                float d = radius * 2;
-                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                return path;
             }
         }
     }

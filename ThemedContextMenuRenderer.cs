@@ -33,7 +33,7 @@ namespace KeyMouseStats
             }
             Rectangle bounds = new Rectangle(Point.Empty, e.ToolStrip.Size);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = Rounded(bounds, CornerRadius))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, CornerRadius))
             {
                 if (dark)
                 {
@@ -54,8 +54,8 @@ namespace KeyMouseStats
             ArtTheme theme = Theme;
             Rectangle bounds = new Rectangle(0, 0, Math.Max(1, e.ToolStrip.Width - 1), Math.Max(1, e.ToolStrip.Height - 1));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = Rounded(bounds, CornerRadius))
-            using (Pen edge = new Pen(theme.Line, 1f)) e.Graphics.DrawPath(edge, path);
+            using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, CornerRadius))
+            using (Pen edge = new Pen(InsightSemanticColors.Current.CardEdge, 1f)) e.Graphics.DrawPath(edge, path);
         }
 
         protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
@@ -76,7 +76,7 @@ namespace KeyMouseStats
             bool dark = IsDark(theme);
             Rectangle bounds = new Rectangle(2, 1, Math.Max(1, e.Item.Width - 4), Math.Max(1, e.Item.Height - 2));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = Rounded(bounds, 6))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 6))
             {
                 using (SolidBrush fill = new SolidBrush(ArtTheme.Mix(theme.Card, theme.Accent, dark ? .22 : .13)))
                     e.Graphics.FillPath(fill, path);
@@ -159,7 +159,7 @@ namespace KeyMouseStats
         {
             if (menu == null || menu.Width <= 0 || menu.Height <= 0) return;
             Region old = menu.Region;
-            using (GraphicsPath path = Rounded(new Rectangle(0, 0, menu.Width, menu.Height), CornerRadius))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, menu.Width, menu.Height, CornerRadius))
                 menu.Region = new Region(path);
             if (old != null) old.Dispose();
         }
@@ -169,20 +169,5 @@ namespace KeyMouseStats
             return ArtTheme.RelativeLuminance(theme.Card) < .42;
         }
 
-        private static GraphicsPath Rounded(Rectangle rect, int radius)
-        {            GraphicsPath path = new GraphicsPath();
-            int d = Math.Max(0, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-            if (d <= 0)
-            {
-                path.AddRectangle(rect);
-                return path;
-            }
-            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
     }
 }

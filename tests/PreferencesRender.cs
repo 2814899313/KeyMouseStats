@@ -8,6 +8,7 @@ using KeyMouseStats;
 
 /// <summary>
 /// 偏好设置中心五个分组的离屏渲染冒烟：临时数据目录、合成历史，不读取真实存档。
+/// 100% 与 150% 各出一套，确认布局与自绘控件都跟着比例走。
 /// </summary>
 internal static class PreferencesRender
 {
@@ -24,6 +25,21 @@ internal static class PreferencesRender
         {
             Seed(root);
             Store.DataDirectory = root;
+            Render(root, output, 1f, "");
+            Render(root, output, 1.5f, "-150");
+            Console.WriteLine("Preferences render: previews/preferences-0..4.png written");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (Exception) { }
+        }
+    }
+
+    private static void Render(string root, string output, float scale, string suffix)
+    {
+        PreferencesCenter.DpiScaleOverrideForTests = scale;
+        try
+        {
             using (PreferencesCenter dialog = new PreferencesCenter(new PreferencesHooks()))
             {
                 dialog.StartPosition = FormStartPosition.Manual;
@@ -44,19 +60,18 @@ internal static class PreferencesRender
                             throw new Exception("Storage summary no longer contains the fixture path");
                         storageTotal.Text = storageTotal.Text.Replace(root, "（示例路径）");
                     }
-                    using (Bitmap bitmap = new Bitmap(900, 640))
+                    using (Bitmap bitmap = new Bitmap(dialog.ClientSize.Width, dialog.ClientSize.Height))
                     {
-                        dialog.DrawToBitmap(bitmap, new Rectangle(0, 0, 900, 640));
-                        bitmap.Save(Path.Combine(output, "preferences-" + group + ".png"), ImageFormat.Png);
+                        dialog.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+                        bitmap.Save(Path.Combine(output, "preferences-" + group + suffix + ".png"), ImageFormat.Png);
                     }
                 }
                 dialog.Close();
             }
-            Console.WriteLine("Preferences render: previews/preferences-0..4.png written");
         }
         finally
         {
-            try { Directory.Delete(root, true); } catch (Exception) { }
+            PreferencesCenter.DpiScaleOverrideForTests = 0f;
         }
     }
 

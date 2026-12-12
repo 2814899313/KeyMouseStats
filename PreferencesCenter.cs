@@ -46,14 +46,23 @@ namespace KeyMouseStats
 
         private Font _fTitle, _fSection, _fBody, _fSmall;
 
+        /// <summary>测试用:强制逻辑缩放倍率,模拟 150% 实机。</summary>
+        internal static float DpiScaleOverrideForTests = 0f;
+
+        private readonly float _uiScale;
+
         internal PreferencesCenter(PreferencesHooks hooks)
         {
             _hooks = hooks ?? new PreferencesHooks();
+            _uiScale = DpiScaleOverrideForTests > 0f
+                ? LayoutFrame.Clamp(DpiScaleOverrideForTests, 1f, 2.5f)
+                : UiPrimitives.Metrics.DpiScale();
             Text = "偏好设置";
-            Font = new Font("Microsoft YaHei UI", 9f);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(900, 640);
-            MinimumSize = new Size(860, 580);
+            Font = UiPrimitives.Metrics.TextFont(9f, _uiScale, FontStyle.Regular);
+            // 布局全是代码里按设计像素摆的,AutoScaleMode 不会替我们缩放,只能自己乘比例。
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(S(900), S(640));
+            MinimumSize = new Size(S(860), S(580));
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             MaximizeBox = false;
@@ -106,24 +115,29 @@ namespace KeyMouseStats
             }
         }
 
+        private int S(float value)
+        {
+            return (int)Math.Round(value * _uiScale);
+        }
+
         private void BuildFonts()
         {
-            _fTitle = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold, GraphicsUnit.Pixel);
-            _fSection = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
-            _fBody = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
-            _fSmall = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fTitle = new Font("Microsoft YaHei UI", 20f * _uiScale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fSection = new Font("Microsoft YaHei UI", 14f * _uiScale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fBody = new Font("Microsoft YaHei UI", 12f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fSmall = new Font("Microsoft YaHei UI", 11f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
         private void BuildLayout()
         {
-            Panel header = new Panel { Dock = DockStyle.Top, Height = 72, BackColor = ArtTheme.Current.Background };
+            Panel header = new Panel { Dock = DockStyle.Top, Height = S(72), BackColor = ArtTheme.Current.Background };
             _headerPanel = header;
             Label title = new Label
             {
                 Text = "偏好设置",
                 Font = _fTitle,
                 AutoSize = true,
-                Location = new Point(24, 16),
+                Location = new Point(S(24), S(16)),
                 ForeColor = ArtTheme.Current.Text,
                 BackColor = Color.Transparent
             };
@@ -132,7 +146,7 @@ namespace KeyMouseStats
                 Text = "采集、提醒、外观、数据空间与危险操作都在这里；右键菜单只保留高频入口。",
                 Font = _fSmall,
                 AutoSize = true,
-                Location = new Point(26, 46),
+                Location = new Point(S(26), S(46)),
                 ForeColor = ArtTheme.Current.Muted,
                 BackColor = Color.Transparent,
                 Tag = "muted"
@@ -140,7 +154,7 @@ namespace KeyMouseStats
             header.Controls.Add(title);
             header.Controls.Add(subtitle);
 
-            Panel nav = new Panel { Dock = DockStyle.Left, Width = 214, BackColor = ArtTheme.Current.Sidebar };
+            Panel nav = new Panel { Dock = DockStyle.Left, Width = S(214), BackColor = ArtTheme.Current.Sidebar };
             _navPanel = nav;
             string[] names = { "采集与校准", "目标与提醒", "外观与动效", "数据与空间", "重置与危险操作" };
             string[] glyphs = { "⌁", "◎", "◈", "▤", "⚠" };
@@ -150,8 +164,10 @@ namespace KeyMouseStats
                 {
                     Text = names[i],
                     Glyph = glyphs[i],
-                    Location = new Point(10, 16 + i * 52),
-                    Size = new Size(194, 44),
+                    Location = new Point(S(10), S(16 + i * 52)),
+                    Size = new Size(S(194), S(44)),
+                    UiScale = _uiScale,
+                    Font = new Font("Microsoft YaHei UI", 12f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel),
                     Tag = i,
                     TabIndex = i
                 };
@@ -165,7 +181,7 @@ namespace KeyMouseStats
             }
 
             _content = new Panel { Dock = DockStyle.Fill, AutoScroll = false, BackColor = ArtTheme.Current.Background,
-                Padding = new Padding(26, 18, 26, 26), TabIndex = 1 };
+                Padding = new Padding(S(26), S(18), S(26), S(26)), TabIndex = 1 };
             nav.TabIndex = 0;
             header.TabStop = false;
 
@@ -213,6 +229,8 @@ namespace KeyMouseStats
                 _owner = owner; _page = page; Y = 10;
             }
 
+            private int S(int value) { return _owner.S(value); }
+
             private Label Text(string text, Font font, Color color, int height)
             {
                 Label label = new Label
@@ -222,8 +240,8 @@ namespace KeyMouseStats
                     ForeColor = color,
                     BackColor = Color.Transparent,
                     AutoSize = false,
-                    Location = new Point(0, Y),
-                    Size = new Size(610, height)
+                    Location = new Point(0, S(Y)),
+                    Size = new Size(S(610), S(height))
                 };
                 if (color == ArtTheme.Current.Muted) label.Tag = "muted";
                 _page.Controls.Add(label);
@@ -254,16 +272,17 @@ namespace KeyMouseStats
             internal void ButtonRow(string title, string description, string buttonText, Action action, bool danger)
             {
                 int top = Y;
-                Text(title, _owner._fBody, ArtTheme.Current.Text, 22).Width = 416;
+                Text(title, _owner._fBody, ArtTheme.Current.Text, 22).Width = S(416);
                 if (!string.IsNullOrEmpty(description))
-                    Text(description, _owner._fSmall, ArtTheme.Current.Muted, 32).Width = 416;
+                    Text(description, _owner._fSmall, ArtTheme.Current.Muted, 32).Width = S(416);
                 PrefButton button = new PrefButton
                 {
                     Text = buttonText,
                     Font = _owner._fSmall,
-                    Location = new Point(430, top + 2),
-                    Size = new Size(180, 30),
+                    Location = new Point(S(430), S(top + 2)),
+                    Size = new Size(S(180), S(30)),
                     Danger = danger,
+                    UiScale = _owner._uiScale,
                     TabIndex = _page.Controls.Count
                 };
                 button.Click += delegate { if (action != null) action(); };
@@ -279,8 +298,8 @@ namespace KeyMouseStats
                     Font = _owner._fBody,
                     Checked = value,
                     AutoSize = false,
-                    Location = new Point(0, Y + 2),
-                    Size = new Size(610, 30),
+                    Location = new Point(0, S(Y + 2)),
+                    Size = new Size(S(610), S(30)),
                     TabIndex = _page.Controls.Count,
                     ForeColor = ArtTheme.Current.Text,
                     BackColor = Color.Transparent,
@@ -300,8 +319,9 @@ namespace KeyMouseStats
                     Font = _owner._fBody,
                     FollowAppTheme = true,
                     AccessibleName = label,
-                    Location = new Point(0, Y),
-                    Size = new Size(300, 30),
+                    Location = new Point(0, S(Y)),
+                    Size = new Size(S(300), S(30)),
+                    UiScale = _owner._uiScale,
                     BackColor = ArtTheme.Current.Raised,
                     ForeColor = ArtTheme.Current.Text,
                     TabIndex = _page.Controls.Count
@@ -320,9 +340,10 @@ namespace KeyMouseStats
                 {
                     Text = text,
                     Font = _owner._fSmall,
-                    Location = new Point(x, y),
-                    Size = new Size(width, 32),
+                    Location = new Point(S(x), S(y)),
+                    Size = new Size(S(width), S(32)),
                     Primary = primary,
+                    UiScale = _owner._uiScale,
                     TabIndex = _page.Controls.Count
                 };
                 button.Click += delegate { if (action != null) action(); };
@@ -332,8 +353,8 @@ namespace KeyMouseStats
 
             internal void Raw(Control control, int x, int y, int width, int height)
             {
-                control.Location = new Point(x, y);
-                control.Size = new Size(width, height);
+                control.Location = new Point(S(x), S(y));
+                control.Size = new Size(S(width), S(height));
                 control.TabIndex = _page.Controls.Count;
                 _page.Controls.Add(control);
             }
@@ -343,7 +364,7 @@ namespace KeyMouseStats
 
         private Panel NewPage()
         {
-            return new Panel { AutoScroll = true, AutoScrollMargin = new Size(0, 28),
+            return new Panel { AutoScroll = true, AutoScrollMargin = new Size(0, S(28)),
                 BackColor = ArtTheme.Current.Background };
         }
 
@@ -514,7 +535,8 @@ namespace KeyMouseStats
             b.Gap(6);
             _storageBar = new StorageSegmentBar
             {
-                Height = 30,
+                Height = S(30),
+                UiScale = _uiScale,
                 BackColor = ArtTheme.Current.Background
             };
             b.Raw(_storageBar, 0, b.Y, 610, 30);
@@ -772,7 +794,7 @@ namespace KeyMouseStats
         /// <summary>沿用主界面 PaintChip 的底板、语义色和美术主题按钮图元。</summary>
         private static class PrefPaint
         {
-            internal static void Chip(Graphics g, RectangleF rect, bool selected, bool hover, bool pressed, bool enabled, bool danger)
+            internal static void Chip(Graphics g, RectangleF rect, float radius, bool selected, bool hover, bool pressed, bool enabled, bool danger)
             {
                 ArtTheme theme = ArtTheme.Current;
                 if (enabled && !danger && GujianArt.Active) GujianArt.Button(g, rect, selected, hover || pressed);
@@ -781,10 +803,10 @@ namespace KeyMouseStats
                 else if (enabled && !danger && WuxiaArt.Active) WuxiaArt.Button(g, rect, selected, hover || pressed);
                 else
                 {
-                    Color accent = danger ? theme.Red : theme.Accent;
+                    Color accent = danger ? InsightSemanticColors.Current.StatusDanger : theme.Accent;
                     Color fill = !enabled ? theme.Card : selected ? accent : hover ? theme.Raised : theme.Card;
                     if (enabled && pressed) fill = ArtTheme.Mix(fill, selected ? theme.Text : accent, .24);
-                    using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 8))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                     {
                         using (SolidBrush brush = new SolidBrush(fill)) g.FillPath(brush, path);
                         using (Pen edge = new Pen(enabled && (selected || danger || pressed) ? accent : theme.Line))
@@ -792,15 +814,14 @@ namespace KeyMouseStats
                     }
                 }
                 if (enabled && pressed && !danger && ThemeArt.Active)
-                    using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 8))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                     using (SolidBrush shade = new SolidBrush(Color.FromArgb(25, theme.Text))) g.FillPath(shade, path);
             }
 
-            internal static void FocusRing(Graphics g, RectangleF rect)
+            internal static void FocusRing(Graphics g, RectangleF rect, float radius)
             {
                 // 控件会裁掉自身边界外的像素,所以偏好侧画在内缩矩形上;线宽与颜色走全站唯一实现。
-                UiPrimitives.FocusRing(g, rect, UiPrimitives.Metrics.ChipRadius,
-                    InsightSemanticColors.Current.InteractionFocus);
+                UiPrimitives.FocusRing(g, rect, radius, InsightSemanticColors.Current.InteractionFocus);
             }
         }
 
@@ -809,6 +830,7 @@ namespace KeyMouseStats
         {
             internal bool Primary;
             internal bool Danger;
+            internal float UiScale = 1f;
             protected bool Hovered;
             protected bool Pressed;
 
@@ -828,16 +850,19 @@ namespace KeyMouseStats
                 Graphics g = e.Graphics;
                 g.Clear(theme.Background);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                PrefPaint.Chip(g, new RectangleF(.5f, .5f, Width - 1f, Height - 1f),
+                PrefPaint.Chip(g, new RectangleF(.5f, .5f, Width - 1f, Height - 1f), 8f * UiScale,
                     Primary, Hovered, Pressed, Enabled, Danger);
-                Color ink = !Enabled ? theme.Muted : Danger ? theme.Red
+                Color ink = !Enabled ? theme.Muted : Danger ? InsightSemanticColors.Current.StatusDanger
                     : Primary ? Dashboard.ChipSelectedInk() : theme.Text;
                 using (SolidBrush brush = new SolidBrush(ink))
                 using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center,
                     LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter,
                     FormatFlags = StringFormatFlags.NoWrap })
-                    g.DrawString(Text, Font, brush, new RectangleF(6, 0, Width - 12, Height), format);
-                if (Focused && Enabled) PrefPaint.FocusRing(g, new RectangleF(3, 3, Width - 7, Height - 7));
+                    g.DrawString(Text, Font, brush,
+                        new RectangleF(6 * UiScale, 0, Width - 12 * UiScale, Height), format);
+                if (Focused && Enabled)
+                    PrefPaint.FocusRing(g, new RectangleF(3 * UiScale, 3 * UiScale, Width - 7 * UiScale, Height - 7 * UiScale),
+                        UiPrimitives.Metrics.ChipRadius * UiScale);
             }
 
             protected override bool ProcessDialogKey(Keys keyData)
@@ -897,7 +922,7 @@ namespace KeyMouseStats
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float scale = Height / 30f;
                 if (_hover && Enabled)
-                    using (GraphicsPath row = UiPrimitives.RoundedRect(0, 0, Width - 1, Height - 1, 8))
+                    using (GraphicsPath row = UiPrimitives.RoundedRect(0, 0, Width - 1, Height - 1, 8 * scale))
                     using (SolidBrush fill = new SolidBrush(Color.FromArgb(_pressed ? 34 : 18, theme.Accent))) g.FillPath(fill, row);
                 float x = 2 * scale, y = 4 * scale, width = 40 * scale, height = 22 * scale;
                 Color track = Enabled && Checked ? theme.Accent : theme.Raised;
@@ -915,7 +940,9 @@ namespace KeyMouseStats
                 using (StringFormat format = new StringFormat { LineAlignment = StringAlignment.Center,
                     Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(Text, Font, ink, new RectangleF(52 * scale, 0, Math.Max(1, Width - 56 * scale), Height), format);
-                if (Focused && Enabled) PrefPaint.FocusRing(g, new RectangleF(.5f, .5f, Width - 1f, Height - 1f));
+                if (Focused && Enabled)
+                    PrefPaint.FocusRing(g, new RectangleF(.5f, .5f, Width - 1f, Height - 1f),
+                        UiPrimitives.Metrics.ChipRadius * scale);
             }
 
             protected override bool ProcessDialogKey(Keys keyData)
@@ -963,7 +990,6 @@ namespace KeyMouseStats
                 SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                     | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
                 Cursor = Cursors.Hand;
-                Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
                 TabStop = true;
             }
 
@@ -974,7 +1000,7 @@ namespace KeyMouseStats
                 g.Clear(theme.Sidebar);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 9))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 9f * UiScale))
                 {
                     Color fill = Selected ? ArtTheme.Mix(theme.Sidebar, theme.Accent, .20)
                         : Hovered || Pressed ? ArtTheme.Mix(theme.Sidebar, theme.Text, Pressed ? .12 : .06)
@@ -984,13 +1010,15 @@ namespace KeyMouseStats
                 if (Selected)
                 {
                     using (SolidBrush accent = new SolidBrush(theme.Accent))
-                        g.FillRectangle(accent, 0, 10, 3, Height - 20);
+                        g.FillRectangle(accent, 0, 10 * UiScale, 3 * UiScale, Height - 20 * UiScale);
                 }
                 using (SolidBrush brush = new SolidBrush(Selected ? theme.Text : theme.Muted))
-                    g.DrawString(Glyph, Font, brush, new PointF(14, 12));
+                    g.DrawString(Glyph, Font, brush, new PointF(14 * UiScale, 12 * UiScale));
                 using (SolidBrush brush = new SolidBrush(Selected ? theme.Text : theme.Muted))
-                    g.DrawString(Text, Font, brush, new PointF(38, 12));
-                if (Focused) PrefPaint.FocusRing(g, new RectangleF(4, 4, Width - 9, Height - 9));
+                    g.DrawString(Text, Font, brush, new PointF(38 * UiScale, 12 * UiScale));
+                if (Focused)
+                    PrefPaint.FocusRing(g, new RectangleF(4 * UiScale, 4 * UiScale, Width - 9 * UiScale, Height - 9 * UiScale),
+                        UiPrimitives.Metrics.ChipRadius * UiScale);
             }
         }
 
@@ -998,6 +1026,7 @@ namespace KeyMouseStats
         private sealed class StorageSegmentBar : Control
         {
             internal StorageBreakdown Breakdown;
+            internal float UiScale = 1f;
 
             internal StorageSegmentBar()
             {
@@ -1011,21 +1040,23 @@ namespace KeyMouseStats
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 8))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, 8f * UiScale))
                 using (SolidBrush track = new SolidBrush(theme.Raised)) g.FillPath(track, path);
 
                 if (Breakdown == null || Breakdown.TotalBytes <= 0) return;
                 Color[] colors = StorageColors();
-                float usable = Math.Max(1, Width - 4);
-                float x = 2f;
-                g.SetClip(new RectangleF(2, 2, usable, Height - 4));
+                float inset = 2f * UiScale;
+                float usable = Math.Max(1, Width - inset * 2);
+                float x = inset;
+                g.SetClip(new RectangleF(inset, inset, usable, Height - inset * 2));
                 for (int i = 0; i < Breakdown.Segments.Length; i++)
                 {
                     long bytes = Breakdown.Segments[i].Bytes;
                     if (bytes <= 0) continue;
                     float width = (float)(bytes / (double)Breakdown.TotalBytes * usable);
                     if (width < 0.5f) width = 0.5f;
-                    using (SolidBrush fill = new SolidBrush(colors[i])) g.FillRectangle(fill, x, 2, width, Height - 4);
+                    using (SolidBrush fill = new SolidBrush(colors[i]))
+                        g.FillRectangle(fill, x, inset, width, Height - inset * 2);
                     x += width;
                 }
                 g.ResetClip();

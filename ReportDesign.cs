@@ -34,10 +34,7 @@ namespace KeyMouseStats
         public static string Display(string value)
         {double number;if(value=="--")return "—";return value!=null&&value.IndexOf('.')>=0&&double.TryParse(value,NumberStyles.Float,CultureInfo.InvariantCulture,out number)?Number(number):value;}
         public static GraphicsPath Round(RectangleF r,float radius)
-        {
-            GraphicsPath path=new GraphicsPath();float d=Math.Max(1,Math.Min(Math.Min(r.Width,r.Height),radius*2));
-            path.AddArc(r.X,r.Y,d,d,180,90);path.AddArc(r.Right-d,r.Y,d,d,270,90);path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);path.AddArc(r.X,r.Bottom-d,d,d,90,90);path.CloseFigure();return path;
-        }
+        {return UiPrimitives.RoundedRect(r.X,r.Y,r.Width,r.Height,radius);}
         public static void Surface(Graphics g,RectangleF rect,Color fill,Color line)
         {using(GraphicsPath path=Round(rect,Math.Min(12,Math.Max(3,ArtTheme.Current.Radius)))){using(SolidBrush b=new SolidBrush(fill))g.FillPath(b,path);using(Pen p=new Pen(line))g.DrawPath(p,path);}}
         public static void Text(Graphics g,string text,Font font,Color color,RectangleF rect)
@@ -408,7 +405,7 @@ namespace KeyMouseStats
         private DateTime _rangeStart,_rangeEnd,_compareStart,_compareEnd;private int _rangePreset,_comparePreset;
         private readonly DateTime _initialStart=DateTime.MinValue,_initialEnd=DateTime.MinValue;private bool _rangeInitialized;
         private string _compareLabel="紧随其前";
-        private ListView _live;private float _scale=1;private bool _ready,_reportStyled;
+        private ListView _live;private float _scale=1;private bool _ready;
         public StatisticsReport(DateTime date,int initialTab=0) : this(date,initialTab,DateTime.MinValue,DateTime.MinValue)
         {
         }
@@ -581,7 +578,6 @@ namespace KeyMouseStats
             Rectangle work=Screen.FromControl(this).WorkingArea;MinimumSize=new Size(Math.Min((int)(720*_scale),work.Width-24),Math.Min((int)(480*_scale),work.Height-24));
             Size=new Size(Math.Min((int)(1140*_scale),work.Width-40),Math.Min((int)(830*_scale),work.Height-40));LayoutReport();UpdateSelection();
         }
-        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);if(!_reportStyled&&!ThemeArt.Active){Style(this);_reportStyled=true;}}
         protected override void OnResize(EventArgs e){base.OnResize(e);if(_ready)LayoutReport();}
         internal void LayoutReport()
         {

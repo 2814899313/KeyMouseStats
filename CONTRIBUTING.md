@@ -9,6 +9,10 @@
 
 提交中不要包含个人统计数据、测试截图、编译产物或 `.opensquilla` 本地附件。
 
+测试应通过 `test.bat` 运行。它用父进程为每个用例分配独立 TEMP，在退出后删除沙盒；逻辑用例限时 120 秒，渲染和基准限时 180 秒，临时文件限额为 10,000 个条目、1 GiB。超时、遗留子进程或清理失败都不能算通过。手工重跑已编译用例时使用 `"%TEMP%\kms_test_cache\kms_test_runner.exe" "<用例.exe>" 120`，避免绕过进程回收与 DLL 解锁后的清理。
+
+旧版本的已知临时目录可用 `python tools\cleanup-test-residue.py --report-directory artifacts\temp-cleanup-preview` 预览；增加 `--apply` 才删除，并为每次运行选择新的报告目录。先停止测试，工具会拒绝在测试进程仍存活时执行清理。目标仅为 Temp 顶层、`opencode` 顶层和 preflight 临时区内有已知前缀及 GUID 的测试目录；源码副本、截图、缓存和取证材料保留。
+
 ## 版本号
 
 版本号只有一个来源:`Version.cs` 里的 `BuildInfo.Version` 与 `BuildInfo.FileVersion`。**每次交付都要动它**,不要攒着一起改:

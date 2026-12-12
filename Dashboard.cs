@@ -457,7 +457,7 @@ namespace KeyMouseStats
         private static Color Cgreen { get { return ArtTheme.Current.Green; } }
         private static Color Corange { get { return ArtTheme.Current.Orange; } }
         private static Color Cpurple { get { return ArtTheme.Current.Purple; } }
-        private static Color Cred { get { return ArtTheme.Current.Red; } }
+        private static Color Cred { get { return InsightSemanticColors.Current.StatusDanger; } }
         private static Color Ccyan { get { return ArtTheme.Current.Cyan; } }
 
         // ---- 布局(96dpi 基准) ----
@@ -1234,8 +1234,7 @@ namespace KeyMouseStats
                 }
                 if (_regionKnown && !_regionWasRectangular && Region != null && _regionClientSize == ClientSize
                     && Math.Abs(_regionScale - _s) < 0.001f) return;
-                using (GraphicsPath p = StatsWidget.RoundedPath(
-                    new Rectangle(Point.Empty, ClientSize), (int)Math.Round(14 * _s)))
+                using (GraphicsPath p = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height, 14f * _s))
                     Region = new Region(p);
                 _regionKnown = true;
                 _regionClientSize = ClientSize;
@@ -4533,7 +4532,7 @@ namespace KeyMouseStats
                 int glassTop = ThemeArt.Dark ? 216 : 176;
                 int glassBottom = ThemeArt.Dark ? 236 : 195;
                 using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(x, y, w, h), portraitGlass?Color.FromArgb(glassTop,Ccard2):Ccard2, portraitGlass?Color.FromArgb(glassBottom,Ccard):Ccard, 90f)) g.FillPath(b, p);
-                using (Pen pen = new Pen(Cline)) g.DrawPath(pen, p);
+                using (Pen pen = new Pen(InsightSemanticColors.Current.CardEdge)) g.DrawPath(pen, p);
                 if(NikkiArt.Active)
                 {
                     using(Pen light=new Pen(Color.FromArgb(210,Color.White)))g.DrawLine(light,x+radius,y+2,x+w-radius,y+2);
@@ -5164,10 +5163,88 @@ namespace KeyMouseStats
 
         // ---------------------------------------------------------------- 标签页:趋势
 
+        /// <summary>趋势页筛选器与图表共用的响应式几何。</summary>
+        internal sealed class TrendFilterLayout
+        {
+            internal RectangleF[] Modes, Metrics, Ranges;
+            internal RectangleF Compare, Today;
+            internal float ChartTop;
+        }
+
+        /// <summary>
+        /// 按控件的实际宽度分行，不再让趋势模式、指标、范围和对比各自占用互相冲突的硬编码坐标。
+        /// 基准宽度保留单行；空间不足时整组换行，图表起点始终在最后一行之下。
+        /// </summary>
+        internal static TrendFilterLayout CalculateTrendFilterLayout(float x, float width, bool hourly)
+        {
+            TrendFilterLayout layout = new TrendFilterLayout();
+            const float gap = 8f, rowStep = ToggleChipHeight + gap;
+            const float modeWidth = 120f;
+            width = Math.Max(LayoutFrame.MinWidth, width);
+            layout.Modes = new RectangleF[2];
+            layout.Metrics = new RectangleF[hourly ? 5 : 4];
+            layout.Ranges = new RectangleF[hourly ? 0 : StatsTimeRangeResolver.PrimaryOrder.Length];
+
+            float metricWidth = hourly ? 70f : 72f;
+            int perRow = Math.Max(1, Math.Min(layout.Metrics.Length, (int)((width + gap) / (metricWidth + gap))));
+            float metricRowWidth = perRow * (metricWidth + gap) - gap;
+            bool shareModeRow = width >= metricRowWidth + 32f + modeWidth;
+            float metricY = shareModeRow ? Cy : Cy + rowStep;
+            float modeX = shareModeRow ? x + metricRowWidth + 32f : x;
+            layout.Modes[0] = new RectangleF(modeX, Cy, 52f, ToggleChipHeight);
+            layout.Modes[1] = new RectangleF(modeX + 52f + gap, Cy, 60f, ToggleChipHeight);
+            for (int i = 0; i < layout.Metrics.Length; i++)
+                layout.Metrics[i] = new RectangleF(x + i % perRow * (metricWidth + gap),
+                    metricY + i / perRow * rowStep, metricWidth, ToggleChipHeight);
+
+            float headerBottom = Math.Max(layout.Modes[1].Bottom,
+                layout.Metrics[layout.Metrics.Length - 1].Bottom);
+            float nextY = headerBottom + gap;
+            if (hourly)
+            {
+                bool share = shareModeRow && x + width >= layout.Modes[1].Right + 12f + 190f + gap + 88f;
+                float y = share ? Cy : nextY;
+                float compareX = share ? layout.Modes[1].Right + 12f : x;
+                layout.Compare = new RectangleF(compareX, y, 190f, ToggleChipHeight);
+                layout.Today = new RectangleF(x + width - 88f, y, 88f, ToggleChipHeight);
+                headerBottom = Math.Max(headerBottom, layout.Compare.Bottom);
+            }
+            else
+            {
+                // 使用全站紧凑宽度和字号，但命中区仍保持标准 30 高。
+                const float rangeGap = 3f, compareWidth = 84f;
+                float total = 0f;
+                for (int i = 0; i < layout.Ranges.Length; i++)
+                    total += StatsChipWidth(StatsTimeRangeResolver.Label(StatsTimeRangeResolver.PrimaryOrder[i]), true)
+                        + (i > 0 ? rangeGap : 0f);
+                float compareX = x + width - total - gap - compareWidth;
+                bool share = shareModeRow && compareX >= layout.Modes[1].Right + 4f;
+                float y = share ? Cy : nextY;
+                if (total + gap + compareWidth > width)
+                {
+                    layout.Compare = new RectangleF(x, y, compareWidth, ToggleChipHeight);
+                    y += rowStep;
+                }
+                else layout.Compare = new RectangleF(compareX, y, compareWidth, ToggleChipHeight);
+                float cursor = x + width - total;
+                for (int i = 0; i < layout.Ranges.Length; i++)
+                {
+                    float chipWidth = StatsChipWidth(StatsTimeRangeResolver.Label(StatsTimeRangeResolver.PrimaryOrder[i]), true);
+                    layout.Ranges[i] = new RectangleF(cursor, y, chipWidth, ToggleChipHeight);
+                    cursor += chipWidth + rangeGap;
+                }
+                headerBottom = Math.Max(headerBottom, layout.Ranges[layout.Ranges.Length - 1].Bottom);
+                headerBottom = Math.Max(headerBottom, layout.Compare.Bottom);
+            }
+            layout.ChartTop = headerBottom + 22f;
+            return layout;
+        }
+
         private void PaintTrend(Graphics g)
         {
-            AppChip(g, 300, Cx + 344, 98, 52, "按天", !_trendHourly);
-            AppChip(g, 301, Cx + 402, 98, 60, "按小时", _trendHourly);
+            TrendFilterLayout filters = CalculateTrendFilterLayout(Cx, Cw, _trendHourly);
+            AppChip(g, 300, filters.Modes[0].X, filters.Modes[0].Y, filters.Modes[0].Width, "按天", !_trendHourly);
+            AppChip(g, 301, filters.Modes[1].X, filters.Modes[1].Y, filters.Modes[1].Width, "按小时", _trendHourly);
             if (_trendHourly)
             {
                 _trendHoverRect = RectangleF.Empty;
@@ -5178,24 +5255,27 @@ namespace KeyMouseStats
             _hourlyTrendHoverRect = RectangleF.Empty;
             // 指标选择
             string[] metrics = { "击键", "点击", "滚轮", "鼠标路程" };
-            float cx = Cx;
             for (int i = 0; i < metrics.Length; i++)
             {
-                RectangleF r = new RectangleF(cx, 98, 72, 30);
+                RectangleF r = filters.Metrics[i];
                 _chips.Add(r); _chipIds.Add(100 + i);
                 PaintChip(g, r, metrics[i], _trendMetric == i, null);
-                cx += 80;
             }
-            // 时间范围(右对齐):与全站同一套统一时间胶囊。
-            PaintStatsRangeChips(g, Cx, 98, StatsTimeRangeResolver.PrimaryOrder,
-                StatsRangeAt(_trendRange), TrendRangeChipBase, Cx + Cw, false);
-            AppChip(g, 96, Cx + 470, 98, 68, "对比上期", _trendCompare);
+            for (int i = 0; i < filters.Ranges.Length; i++)
+            {
+                RectangleF r = filters.Ranges[i];
+                PaintToggleChipFont(g, r, StatsTimeRangeResolver.Label(StatsTimeRangeResolver.PrimaryOrder[i]),
+                    StatsTimeRangeResolver.PrimaryOrder[i] == StatsRangeAt(_trendRange), TrendRangeChipBase + i, _fSmall);
+            }
+            RectangleF compareChip = filters.Compare;
+            _chipLedger.Add(96, compareChip);
+            PaintChip(g, compareChip, "对比上期", _trendCompare, null);
 
             List<AnalysisPt> pts = TrendPoints();
-            float chartH = 344f + ElasticH;
-            float summaryY = 150f + chartH + 32f;
-            PaintLineChart(g, new RectangleF(Cx, 150, Cw, chartH), pts);
-            AppChip(g, 302, Cx + 100, 154, 58, "分布", false);
+            float chartH = Math.Max(160f, Math.Min(344f + ElasticH, PageBottom - filters.ChartTop - 32f - 78f));
+            float summaryY = filters.ChartTop + chartH + 32f;
+            PaintLineChart(g, new RectangleF(Cx, filters.ChartTop, Cw, chartH), pts);
+            AppChip(g, 302, Cx + 100, filters.ChartTop + 4f, 58, "分布", false);
             // 汇总卡:今天仍在累计,所以「日均」只算完整且有记录的天,「较昨日」改成「较昨日同期」。
             bool live = pts.Count > 0 && pts[pts.Count - 1].Day == DateTime.Today;
             double sum = 0, max = 0;
@@ -5208,7 +5288,7 @@ namespace KeyMouseStats
             // 不再退化成 sum/pts.Count 这种把区间总天数当分母的假均值。
             int completeCount;
             double avg = TrendAverage(pts, live, out completeCount);
-            if (_trendCompare) PaintTrendCompare(g, new RectangleF(Cx, 150, Cw, chartH), avg);
+            if (_trendCompare) PaintTrendCompare(g, new RectangleF(Cx, filters.ChartTop, Cw, chartH), avg);
             TrendCutoff.Comparison compare = live
                 ? TrendCutoff.Compare(Store.Today, Analysis.GetDay(DateTime.Today.AddDays(-1)), _trendMetric, DateTime.Now)
                 : null;
@@ -5814,8 +5894,7 @@ namespace KeyMouseStats
             using (GraphicsPath outer = RoundedRect(x, y, width, height, 10))
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(ArtTheme.FilterPlateAlpha, ArtTheme.FilterPlateColor))) g.FillPath(fill, outer);
-                Color edge = ThemeArt.Active ? ArtTheme.Mix(Cline, Ctext, 0.18) : Cline;
-                using (Pen pen = new Pen(edge)) g.DrawPath(pen, outer);
+                using (Pen pen = new Pen(InsightSemanticColors.Current.CardEdge)) g.DrawPath(pen, outer);
             }
         }
 
@@ -6656,7 +6735,7 @@ namespace KeyMouseStats
             ArtTheme theme = ArtTheme.Current;
             Color fill = selected ? Color.FromArgb(32, theme.Accent) : Color.FromArgb(9, theme.Text);
             Color line = selected ? Color.FromArgb(76, theme.Accent) : Color.FromArgb(14, theme.Text);
-            using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(rect), 7))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 7f))
             {
                 using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
                 using (Pen p = new Pen(line)) g.DrawPath(p, path);
@@ -6676,7 +6755,7 @@ namespace KeyMouseStats
 
         private void PaintHealthTypeTag(Graphics g, RectangleF rect, string text)
         {
-            using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(rect), 5))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 5f))
             {
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(11, Ctext))) g.FillPath(b, path);
             }
@@ -6688,7 +6767,7 @@ namespace KeyMouseStats
             bool hover = Hit(rect, ContentMouse());
             if (hover)
             {
-                using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(rect), 5))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 5f))
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(10, Ctext))) g.FillPath(b, path);
             }
             HealthText(g, text, _fHealthPill, hover ? Ctext : color, rect, StringAlignment.Center, false);
@@ -6737,7 +6816,7 @@ namespace KeyMouseStats
         private void PaintHealthKeycap(Graphics g, RectangleF rect, string text, bool big)
         {
             ArtTheme theme = ArtTheme.Current;
-            using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(rect), 5))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 5f))
             {
                 int alpha = big ? 26 : 9;
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, big ? theme.Accent : theme.Text))) g.FillPath(b, path);
@@ -6751,7 +6830,7 @@ namespace KeyMouseStats
             Color color = ratio >= 1 ? Cred : Corange;
             float w = g.MeasureString(label, _fHealthLabel).Width + 22f;
             RectangleF pill = new RectangleF(rect.X, rect.Y, w, Math.Min(20f, rect.Height));
-            using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(pill), 10))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(pill.X, pill.Y, pill.Width, pill.Height, 10f))
             {
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(14, color))) g.FillPath(b, path);
                 using (Pen p = new Pen(Color.FromArgb(35, color))) g.DrawPath(p, path);
@@ -6786,7 +6865,7 @@ namespace KeyMouseStats
                 long value = days != null && i < days.Length ? days[i] : 0;
                 float bh = Math.Max(3f, h * (value / (float)max));
                 RectangleF bar = new RectangleF(rect.X + i * (w + gap), bottom - bh, w, bh);
-                using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(bar), 3))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(bar.X, bar.Y, bar.Width, bar.Height, 3f))
                 using (SolidBrush b = new SolidBrush(i == 6 ? Color.FromArgb(150, Cblue) : Color.FromArgb(58, Cblue)))
                     g.FillPath(b, path);
             }
@@ -6810,11 +6889,11 @@ namespace KeyMouseStats
                 float tx = rect.X + 138f;
                 float tw = Math.Max(24f, rect.Width - 138f - 62f);
                 RectangleF track = new RectangleF(tx, top + i * rowH + rowH / 2f - 2f, tw, 4f);
-                using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(track), 2))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(track.X, track.Y, track.Width, track.Height, 2f))
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(15, Ctext))) g.FillPath(b, path);
                 float fw = Math.Max(2f, tw * (row.Total / (float)max));
                 RectangleF fill = new RectangleF(tx, track.Y, fw, 4f);
-                using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(fill), 2))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(fill.X, fill.Y, fill.Width, fill.Height, 2f))
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(90, Cblue))) g.FillPath(b, path);
                 HealthText(g, Analysis.FmtCount(row.Total), _fHealthCount, Csub,
                     new RectangleF(rect.Right - 58f, top + i * rowH, 58f, rowH), StringAlignment.Far, false);
@@ -6833,7 +6912,7 @@ namespace KeyMouseStats
         {
             float pad = 12f;
             RectangleF bar = new RectangleF(card.X + pad, card.Bottom - 52f, card.Width - pad * 2f, 40f);
-            using (GraphicsPath path = WearDraw.Rounded(Rectangle.Round(bar), 9))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(bar.X, bar.Y, bar.Width, bar.Height, 9f))
             {
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(235, Ccard2))) g.FillPath(b, path);
                 using (Pen p = new Pen(Color.FromArgb(48, Corange))) g.DrawPath(p, path);

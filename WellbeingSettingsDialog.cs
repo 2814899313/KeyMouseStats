@@ -26,12 +26,13 @@ namespace KeyMouseStats
         private readonly CheckBox _focusBreak = new CheckBox { Text = "心流保护型微休息" };
         private readonly NumericUpDown _focusBreakMinutes = new NumericUpDown { Minimum = 15, Maximum = 240, Increment = 5 };
         private readonly NumericUpDown _focusBreakIdle = new NumericUpDown { Minimum = 5, Maximum = 120, Increment = 1 };
+        private readonly float _uiScale = UiPrimitives.Metrics.DpiScale();
 
         public WellbeingSettingsDialog()
         {
             Text = "目标 / 提醒"; FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Microsoft YaHei UI", 9f); ClientSize = new Size(460, 590);
+            Font = UiPrimitives.Metrics.TextFont(9f, _uiScale, FontStyle.Regular); ClientSize = new Size(460, 590);
 
             Label goalTitle = Header("每日目标");
             goalTitle.SetBounds(20, 14, 300, 22);
@@ -98,6 +99,7 @@ namespace KeyMouseStats
                 focusTitle, _focusPill, pillPrefix, _focusPillMinutes, pillTail,
                 _focusBreak, breakPrefix, _focusBreakMinutes, breakTail, idlePrefix, _focusBreakIdle, idleTail, ok, cancel });
             AcceptButton = ok; CancelButton = cancel;
+            ScaleContent();
 
             // 载入现有设置
             _goalOff.Checked = !WellbeingSettings.GoalEnabled;
@@ -135,9 +137,21 @@ namespace KeyMouseStats
             ok.Click += delegate { Apply(); };
         }
 
-        private static Label Header(string text)
+        /// <summary>
+        /// AutoScaleMode.None 下控件坐标不会自己跟 DPI 走;建完控件统一按当前屏幕比例放大一遍,
+        /// 与数据管理窗口同一套做法,免得 150% 屏上这个窗口缩成一团。
+        /// </summary>
+        private void ScaleContent()
         {
-            return new Label { Text = text, Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold) };
+            if (Math.Abs(_uiScale - 1f) < 0.01f) return;
+            ClientSize = new Size(UiPrimitives.Metrics.Scale(460, _uiScale), UiPrimitives.Metrics.Scale(590, _uiScale));
+            foreach (Control control in Controls)
+                control.Bounds = UiPrimitives.Metrics.ScaleBounds(control.Bounds, _uiScale);
+        }
+
+        private Label Header(string text)
+        {
+            return new Label { Text = text, Font = UiPrimitives.Metrics.TextFont(10f, _uiScale, FontStyle.Bold) };
         }
 
         private void SyncGoalControls()

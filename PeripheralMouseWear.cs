@@ -2,7 +2,7 @@
 //  KeyMouseStats v3.4.1  PeripheralMouseWear.cs
 //
 //  多鼠标磨损档案:
-//    · 每只鼠标独立 Id / Alias / FriendlyName / RatedLeft / RatedRight /
+//    · 每只鼠标独立 Id / Alias / FriendlyName / RatedLeft / RatedRight / Dpi /
 //      Since / 左/右/中/侧键计数 / 近 7 天点击环;
 //    · RawInput 按 hDevice 路由;低级钩子只在原始输入不可用时回退 unknown;
 //    · mouse_v1 / mouse_buttons_v1 / mouse_days_v1 持久化,
@@ -39,6 +39,28 @@ namespace KeyMouseStats
         public long RatedRight = PeripheralWear.DefaultMouseRated;
         public DateTime Since = DateTime.MinValue;
         public long LastSeenUtcTicks;
+        // -1 is reserved for profiles written before device DPI existed; 0 is a new,
+        // uncalibrated device. Keep this distinction when the profile is saved again.
+        private double _dpi;
+
+        /// <summary>设备自己的 DPI；0 表示未设置，是否沿用旧全局值由 UsesLegacyDpi 区分。</summary>
+        public double Dpi
+        {
+            get { return Math.Max(0, ReadDpiSetting()); }
+            set { Interlocked.Exchange(ref _dpi, MouseDistance.ValidDpi(value) ? value : 0); }
+        }
+
+        internal bool UsesLegacyDpi { get { return ReadDpiSetting() == -1; } }
+
+        private double ReadDpiSetting() { return Interlocked.CompareExchange(ref _dpi, 0, 0); }
+
+        /// <summary>只给旧档案保留全局换算语义；新设备必须单独设置 DPI。</summary>
+        internal double EffectiveDpi(double legacyDpi)
+        {
+            double dpi = ReadDpiSetting();
+            if (dpi == -1) dpi = legacyDpi;
+            return MouseDistance.ValidDpi(dpi) ? dpi : 0;
+        }
 
         public long Left;
         public long Right;
@@ -176,7 +198,8 @@ namespace KeyMouseStats
                 + PeripheralWear.TimeText(Since) + "|"
                 + (Seeded ? "1" : "0") + "|"
                 + LastSeenUtcTicks.ToString(CultureInfo.InvariantCulture) + "|"
-                + TotalMoveMeters.ToString("R", CultureInfo.InvariantCulture);
+                + TotalMoveMeters.ToString("R", CultureInfo.InvariantCulture) + "|"
+                + ReadDpiSetting().ToString("R", CultureInfo.InvariantCulture);
         }
 
         internal string EncodeButtons()
@@ -233,6 +256,16 @@ namespace KeyMouseStats
             if (p.Length >= 13 && double.TryParse(p[12], NumberStyles.Float, CultureInfo.InvariantCulture, out meters)
                 && !double.IsNaN(meters) && !double.IsInfinity(meters) && meters >= 0)
                 Interlocked.Exchange(ref profile._moveMeters, meters);
+            if (p.Length < 14) Interlocked.Exchange(ref profile._dpi, -1);
+            else
+            {
+                double dpi;
+                if (double.TryParse(p[13], NumberStyles.Float, CultureInfo.InvariantCulture, out dpi))
+                {
+                    if (dpi == -1) Interlocked.Exchange(ref profile._dpi, -1);
+                    else profile.Dpi = dpi;
+                }
+            }
             return profile;
         }
 
@@ -472,6 +505,19 @@ namespace KeyMouseStats
         {
             if (string.IsNullOrEmpty(id)) return null;
             lock (Gate) return FindLocked(id);
+        }
+
+        /// <summary>设置单设备 DPI；传 0 标记未校准，不再借用旧版全局设置。不修改历史米数。</summary>
+        internal static bool SetDpi(string id, double dpi)
+        {
+            if (dpi != 0 && !MouseDistance.ValidDpi(dpi)) return false;
+            lock (Gate)
+            {
+                MouseProfile profile = FindLocked(id);
+                if (profile == null || profile.Pending || profile.Legacy || profile.Id == UnknownId || IsPlaceholder(profile)) return false;
+                profile.Dpi = dpi;
+                return true;
+            }
         }
 
         private static MouseProfile FindLocked(string id)

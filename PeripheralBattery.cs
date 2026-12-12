@@ -341,6 +341,7 @@ namespace KeyMouseStats
         private static long _revision;
         private static string _root = "", _diagnosis = "尚未扫描";
         private static bool _stopped;
+        private static volatile bool _started;
         private static Process _child;
         private static volatile bool _wakeWanted;
         private static int _wakeAt;
@@ -363,14 +364,18 @@ namespace KeyMouseStats
 
         internal static void Start()
         {
-            // Test/preview assemblies never start native device queries or touch the user's history.
-            if (!Store.PersistenceArmed) return;
+            // Persistence tests also arm saves. Only the product entry assembly may
+            // launch itself as a hardware worker; a test entry would rerun its tests.
+            System.Reflection.Assembly entry = System.Reflection.Assembly.GetEntryAssembly();
+            if (!Store.PersistenceArmed || entry != typeof(PeripheralBattery).Assembly
+                || entry.EntryPoint == null || entry.EntryPoint.DeclaringType != typeof(Program)) return;
             lock (Gate)
             {
                 if (_timer != null) return;
                 _stopped = false;
                 EnsureStore();
                 _timer = new System.Threading.Timer(delegate { Refresh(); }, null, 1500, 60000);
+                _started = true;
             }
         }
         private static void EnsureStore()
@@ -393,7 +398,7 @@ namespace KeyMouseStats
         }
         internal static void Refresh()
         {
-            if (!Store.PersistenceArmed || SampleData.Active || _stopped || Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
+            if (!_started || !Store.PersistenceArmed || SampleData.Active || _stopped || Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try { Scan(); }
@@ -403,7 +408,7 @@ namespace KeyMouseStats
         }
         internal static void NoteActivity()
         {
-            if (!_wakeWanted || !Store.PersistenceArmed || SampleData.Active) return;
+            if (!_started || !_wakeWanted || !Store.PersistenceArmed || SampleData.Active) return;
             int now = Environment.TickCount, previous = Interlocked.CompareExchange(ref _wakeAt, 0, 0);
             if (unchecked((uint)(now - previous)) < 15000) return;
             if (Interlocked.CompareExchange(ref _wakeAt, now, previous) == previous) Refresh();
@@ -534,6 +539,7 @@ namespace KeyMouseStats
             lock (Gate)
             {
                 _stopped = true;
+                _started = false;
                 if (_timer != null) { _timer.Dispose(); _timer = null; }
                 if (_child != null) { try { _child.Kill(); } catch (InvalidOperationException) { } _child = null; }
             }

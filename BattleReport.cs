@@ -210,21 +210,9 @@ namespace KeyMouseStats
 
         private static void FillCard(Graphics g, BattleReportModel model, float x, float y, float w, float h)
         {
-            using (GraphicsPath path = Rounded(x, y, w, h, 14f))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(x, y, w, h, 14f))
             using (SolidBrush fill = new SolidBrush(model.Card))
                 g.FillPath(fill, path);
-        }
-
-        private static GraphicsPath Rounded(float x, float y, float w, float h, float r)
-        {
-            GraphicsPath path = new GraphicsPath();
-            float d = r * 2f;
-            path.AddArc(x, y, d, d, 180f, 90f);
-            path.AddArc(x + w - d, y, d, d, 270f, 90f);
-            path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
-            path.AddArc(x, y + h - d, d, d, 90f, 90f);
-            path.CloseFigure();
-            return path;
         }
     }
 }

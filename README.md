@@ -117,6 +117,8 @@ test.bat             :: 运行全部逻辑测试并刷新预览截图（需要�
 test.bat --logic-only :: 只跑逻辑测试，供 CI 使用
 ```
 
+V3 发布前可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\v3-preflight.ps1`：在独立临时副本构建两种版本并运行逻辑测试，生成日志与人工验收记录。可选渲染/基准、输出目录和真实 DPI / 多屏 / 长测要求见 [V3 发布前验收](docs/planning/v3-release-acceptance.md)。
+
 版本号只有一个来源：`Version.cs` 中的 `BuildInfo.Version` / `BuildInfo.FileVersion`；每次发布同时更新 `CHANGELOG.md` 与 `docs/releases/v<版本>.md`。标签与程序集版本不一致时，Release 工作流会拒绝发布。
 
 ## 项目结构

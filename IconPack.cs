@@ -359,7 +359,7 @@ namespace KeyMouseStats
                 {
                     Color seal = ArtTheme.Mix(accent, Color.FromArgb(190, 40, 34), .55);
                     using (Pen p = new Pen(seal, Math.Max(1.5f, 2.2f * unit)))
-                    using (GraphicsPath path = Rounded(r, size * .18f))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(r.X, r.Y, r.Width, r.Height, size * .18f))
                     {
                         g.DrawPath(p, path);
                         float inset = size * .22f;
@@ -581,18 +581,5 @@ namespace KeyMouseStats
             try { handler(null, EventArgs.Empty); } catch { }
         }
 
-        private static GraphicsPath Rounded(RectangleF r, float radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            float d = Math.Max(1f, radius * 2f);
-            if (d > r.Width) d = r.Width;
-            if (d > r.Height) d = r.Height;
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
     }
 }

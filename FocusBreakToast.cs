@@ -273,10 +273,10 @@ namespace KeyMouseStats
             }
 
             ArtTheme theme = ArtTheme.Current;
-            using (GraphicsPath path = RoundedPath(new Rectangle(Point.Empty, ClientSize), (int)Math.Round(12f * _s)))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height, 12f * _s))
             {
                 using (SolidBrush bg = new SolidBrush(theme.Card)) g.FillPath(bg, path);
-                using (Pen edge = new Pen(Color.FromArgb(110, theme.Line), 1f)) g.DrawPath(edge, path);
+                using (Pen edge = new Pen(InsightSemanticColors.Current.CardEdge, 1f)) g.DrawPath(edge, path);
             }
 
             using (StringFormat clip = new StringFormat())
@@ -304,7 +304,7 @@ namespace KeyMouseStats
             ArtTheme theme = ArtTheme.Current;
             bool hover = _hoverButton == id;
             Color fill = ArtTheme.Mix(theme.Raised, theme.Accent, hover ? 0.32 : 0.16);
-            using (GraphicsPath path = RoundedPath(Rectangle.Round(rect), (int)Math.Round(8f * _s)))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 8f * _s))
             using (SolidBrush brush = new SolidBrush(fill))
             using (Pen edge = new Pen(Color.FromArgb(hover ? 190 : 120, theme.Accent), 1f))
             {
@@ -368,7 +368,7 @@ namespace KeyMouseStats
         {
             try
             {
-                using (GraphicsPath path = RoundedPath(new Rectangle(Point.Empty, ClientSize), (int)Math.Round(12f * _s)))
+                using (GraphicsPath path = UiPrimitives.RoundedRect(0f, 0f, ClientSize.Width, ClientSize.Height, 12f * _s))
                 {
                     Region old = Region;
                     Region = new Region(path);
@@ -402,20 +402,6 @@ namespace KeyMouseStats
                 if (_fSmall != null) { _fSmall.Dispose(); _fSmall = null; }
             }
             base.Dispose(disposing);
-        }
-
-        private static GraphicsPath RoundedPath(Rectangle r, int radius)
-        {
-            GraphicsPath p = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
-            if (d > r.Width) d = r.Width;
-            if (d > r.Height) d = r.Height;
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
         }
     }
 }

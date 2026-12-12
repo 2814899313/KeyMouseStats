@@ -52,7 +52,7 @@ try {
     $testArguments = if ($BenchOnly) { 'test.bat PerfBaselineBench' } else { 'test.bat' }
     & cmd.exe /c $testArguments 2>&1 | Tee-Object -FilePath (Join-Path $work 'test.log')
     if ($LASTEXITCODE -ne 0) { throw 'test.bat failed' }
-    & (Join-Path $env:TEMP 'kms_test_cache\PerfBaselineBench.exe') --fullscreen 2>&1 | Tee-Object -FilePath (Join-Path $work 'fullscreen.log')
+    & (Join-Path $env:TEMP 'kms_test_cache\kms_test_runner.exe') (Join-Path $env:TEMP 'kms_test_cache\PerfBaselineBench.exe') 180 --fullscreen 2>&1 | Tee-Object -FilePath (Join-Path $work 'fullscreen.log')
     if ($LASTEXITCODE -ne 0) { throw 'Fullscreen benchmark failed' }
     $logs = Get-ChildItem -LiteralPath $work -File -Filter '*.log'
     $compileLogs = Get-ChildItem -LiteralPath (Join-Path $env:TEMP 'kms_test_cache') -File -Filter '*.compile.log'

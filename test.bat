@@ -50,6 +50,7 @@ set "IVT=%CACHE%\kms_test_internals.cs"
 set "SIG=%CACHE%\sources.sig"
 set "TESTSIG=%CACHE%\tests.sig"
 set "WORKER=%CACHE%\compile_one.cmd"
+set "RUNNER=%CACHE%\kms_test_runner.exe"
 set "JOBS=6"
 set "FAIL=0"
 set "START_SEC="
@@ -59,15 +60,23 @@ if defined REBUILD (
 )
 if not exist "%CACHE%" mkdir "%CACHE%"
 if not exist "%OUT%" mkdir "%OUT%"
+"%CSC%" /nologo /target:exe /platform:anycpu /optimize+ /warn:4 /warnaserror+ /r:System.dll /out:"%RUNNER%" tests\TestProcessRunner.cs
+if errorlevel 1 (
+    echo [COMPILE FAIL] test process runner
+    popd
+    exit /b 1
+)
 del /q "%OUT%\*.running" "%OUT%\*.ok" "%OUT%\*.fail" 2>nul
 
 for /f %%T in ('powershell -NoProfile -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()" 2^>nul') do set "START_SEC=%%T"
 
-set "TESTS=DistanceTests SaveReliabilityTests PersistenceGuardTests DataManagementTests WellbeingTests PressDurationTests MotionTests KeyPaletteTests RangeStatsTests RangeReportTests ActivityTimeTests AppActivityTests AppFlowTests HourProfileTests RimePhraseTests StorageUsageTests TrendCutoffTests AxisScaleTests ShortcutTests StatisticsTests HourlyCompareTests KeyboardHeatTests ClickHeatTests LiveRateTests FocusMonitorTests FocusBreakTests FocusPillTests FocusBreakToastTests PeripheralWearTests PeripheralWearMultiTests MouseWearMultiTests KeyboardIdentityTests MouseIdentityTests HealthLayoutTests HwheelDisplayTests ClickScreenIdentityTests PopupLifetimeTests ReportVisualTests Report110Tests KeyRangeTests Release120Tests ThemeLoadingTests ThemeOwnershipTests WuxiaThemeTests OriThemeTests GujianThemeTests Release100Tests AnomalyRenderTests RimeLogTests AutoStartTests DailyReportTests HookWatchdogTests RawInputTests MonthlyStorageTests SegmentTrayTests DbBootTests DbSchemaTests RingBufferTests DbWriterTests EpochMigrationTests MigrationTests ClickChannelTests CategoryProviderTests ClickChannelUiTests WidgetHoverTests SampleModeTests LayoutMetricsTests RhythmTimelineLayoutTests RhythmSubviewLayoutTests Phase5DateTests RhythmSemanticsTests ThemeSemanticPaletteTests FlowAnalyzerTests TimelineWindowTests PrivacyMaskTests WellbeingAutomationTests TimelineInteractionTests BattleReportTests KmsPackageTests LayoutFlowTests PeriodReportTests PeriodPosterTests ReportPosterTests TransitionGhostTests TrendRepaintTests CustomThemeTests PageSkinTests IconPackTests ReliabilityTests HookThreadTests TextHoverPerfTests ThemePixelCopyTests"
+set "TESTS=DistanceTests SaveReliabilityTests PersistenceGuardTests DataManagementTests DataSettingsDialogLayoutTests WellbeingTests PressDurationTests MotionTests KeyPaletteTests RangeStatsTests RangeReportTests ActivityTimeTests AppActivityTests AppFlowTests HourProfileTests RimePhraseTests StorageUsageTests TrendCutoffTests AxisScaleTests ShortcutTests StatisticsTests HourlyCompareTests KeyboardHeatTests ClickHeatTests LiveRateTests FocusMonitorTests FocusBreakTests FocusPillTests FocusBreakToastTests PeripheralWearTests PeripheralWearMultiTests MouseWearMultiTests KeyboardIdentityTests MouseIdentityTests HealthLayoutTests HwheelDisplayTests ClickScreenIdentityTests PopupLifetimeTests ReportVisualTests Report110Tests KeyRangeTests Release120Tests ThemeLoadingTests ThemeOwnershipTests WuxiaThemeTests OriThemeTests GujianThemeTests Release100Tests AnomalyRenderTests RimeLogTests AutoStartTests DailyReportTests HookWatchdogTests RawInputTests MonthlyStorageTests SegmentTrayTests DbBootTests DbSchemaTests RingBufferTests DbWriterTests EpochMigrationTests MigrationTests ClickChannelTests CategoryProviderTests ClickChannelUiTests WidgetHoverTests SampleModeTests LayoutMetricsTests RhythmTimelineLayoutTests RhythmSubviewLayoutTests Phase5DateTests RhythmSemanticsTests ThemeSemanticPaletteTests FlowAnalyzerTests TimelineWindowTests PrivacyMaskTests WellbeingAutomationTests TimelineInteractionTests BattleReportTests KmsPackageTests LayoutFlowTests PeriodReportTests PeriodPosterTests ReportPosterTests TransitionGhostTests TrendRepaintTests CustomThemeTests PageSkinTests IconPackTests ReliabilityTests HookThreadTests TextHoverPerfTests ThemePixelCopyTests"
 set "TESTS=%TESTS% HanziCollectionTests HanziWallTests MedalEvaluationTests MedalGeometryTests MedalHallTests MedalHistoryTests DashboardPresentationTests StatsTimeRangeTests V3RegressionHourColorTests V3RegressionHourAxisTests V3RegressionTodayBadgeTests V3RegressionAppCategoryTests PeripheralBatteryTests"
+set "TESTS=%TESTS% TrendFilterLayoutTests"
+set "TESTS=%TESTS% TestProcessRunnerTests"
 if defined THEME_ONLY set "TESTS=ThemeLoadingTests WuxiaThemeTests OriThemeTests GujianThemeTests CustomThemeTests"
 set "RENDERS=RenderDashboard DashboardAdditionsRender KeysHealthRender ClickHeatRender AppsRender TrendRender HoursRender KeysRender InsightsRender TextRender WidgetStorageRender ReportHabitRender ReportLiveRender CustomSkinRender PageIconRender TimeInsightPhase1Render TimeInsightPhase2Render"
-set "RENDERS=%RENDERS% HanziWallRender MedalHallRender PreferencesRender PeripheralBatteryRender KeysRhythmRender"
+set "RENDERS=%RENDERS% HanziWallRender MedalHallRender PreferencesRender PeripheralBatteryRender KeysRhythmRender ThemedDialogsRender CustomThemeDialogRender"
 set "BENCH=ThemePerf PerfBaselineBench"
 
 set "SELECTED_LOGIC="
@@ -220,7 +229,7 @@ for %%T in (!SELECTED_LOGIC!) do (
         echo [MISSING] %%T
         set "FAIL=1"
     ) else (
-        "%OUT%\%%T.exe"
+        "%RUNNER%" "%OUT%\%%T.exe" 120
         if not "!errorlevel!"=="0" (
             echo [RUN FAIL] %%T
             set "FAIL=1"
@@ -237,7 +246,7 @@ if not defined LOGIC_ONLY (
             set "FAIL=1"
         ) else (
             echo [Render] %%T
-            "%OUT%\%%T.exe"
+            "%RUNNER%" "%OUT%\%%T.exe" 180
             if not "!errorlevel!"=="0" (
                 echo [RUN FAIL] %%T
                 set "FAIL=1"
@@ -251,7 +260,8 @@ if not defined LOGIC_ONLY (
             if exist "%OUT%\%%B.exe" (
                 echo.
                 echo [Bench] %%B - informational only
-                "%OUT%\%%B.exe"
+                "%RUNNER%" "%OUT%\%%B.exe" 180
+                if not "!errorlevel!"=="0" set "FAIL=1"
             )
         )
     )

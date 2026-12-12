@@ -317,7 +317,11 @@ namespace KeyMouseStats
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            if(ThemeArt.Active && !_styled) { _styled=true; Style(this); }
+            // 配色一律跟 ArtTheme;ThemeArt 只决定贴纸装饰是否出现,不再决定要不要上色。
+            if(!_styled) { _styled=true; Style(this); CoverDatePickers(this); }
+            bool dark=ArtTheme.RelativeLuminance(ArtTheme.Current.Background)<.42;
+            CustomThemeDialog.ApplyTitleBarTheme(Handle, dark);
+            if(dark)try{SetWindowTheme(Handle,"DarkMode_Explorer",null);}catch(Exception){}
         }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
@@ -333,6 +337,116 @@ namespace KeyMouseStats
                 ThemeArt.Sticker(e.Graphics,emote,corner);
             }
         }
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr window,string subApp,string subIdList);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
+
+        // 表头最后一列右边那截由系统按浅色画,补满宽度就不会露白。
+        private static void FitLastColumn(ListView list)
+        {
+            if(list.View!=View.Details||list.Columns.Count==0||!list.IsHandleCreated)return;
+            int used=0;
+            for(int i=0;i<list.Columns.Count-1;i++)used+=list.Columns[i].Width;
+            int last=list.Columns.Count-1;
+            int want=list.ClientSize.Width-used;
+            if(want>40&&list.Columns[last].Width!=want)list.Columns[last].Width=want;
+        }
+
+        // 系统滚动条不跟主题,深色底下是一条亮边;换成资源管理器那套深色滚动条。
+        private static void ApplyScrollbarTheme(Control control)
+        {
+            if(ArtTheme.RelativeLuminance(ArtTheme.Current.Background)>=.42)return;
+            if(control.IsHandleCreated)DarkScrollbar(control);else control.HandleCreated+=delegate{DarkScrollbar(control);};
+        }
+        private static void DarkScrollbar(Control control)
+        {
+            try{SetWindowTheme(control.Handle,"DarkMode_Explorer",null);}catch(Exception){}
+        }
+
+        // 日期框的底色字色由系统画死,摘掉主题也不吃 BackColor;只能盖一层主题色面板,
+        // 点击时把鼠标消息原样转给原生控件,由它照常弹出日历。
+        // 必须在 Style() 走完之后再加:Style 遍历的是活集合,边走边加会无限回头重画同一个控件。
+        private static void CoverDatePickers(Control root)
+        {
+            List<DateTimePicker> found=new List<DateTimePicker>();
+            CollectDatePickers(root,found);
+            foreach(DateTimePicker date in found)CoverDatePicker(date);
+        }
+        private static void CollectDatePickers(Control control,List<DateTimePicker> found)
+        {
+            foreach(Control child in control.Controls)
+            {
+                DateTimePicker date=child as DateTimePicker;
+                if(date!=null)found.Add(date);else CollectDatePickers(child,found);
+            }
+        }
+        private static void CoverDatePicker(DateTimePicker date)
+        {
+            if(date.Parent==null)return;
+            Panel cover=new Panel{BackColor=date.BackColor,Bounds=date.Bounds};
+            cover.Paint+=delegate(object sender,PaintEventArgs args)
+            {
+                if(date.IsDisposed)return;
+                ArtTheme t=ArtTheme.Current;
+                using(SolidBrush fill=new SolidBrush(t.Card))args.Graphics.FillRectangle(fill,cover.ClientRectangle);
+                using(Pen edge=new Pen(date.Focused?t.Accent:t.Line))args.Graphics.DrawRectangle(edge,0,0,cover.Width-1,cover.Height-1);
+                TextRenderer.DrawText(args.Graphics,date.Text,date.Font,new Rectangle(8,0,cover.Width-36,cover.Height),date.Enabled?t.Text:t.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                int cx=cover.Width-17,cy=cover.Height/2;
+                using(Pen arrow=new Pen(t.Muted,1.6f))
+                    args.Graphics.DrawLines(arrow,new PointF[]{new PointF(cx-4,cy-2),new PointF(cx,cy+2),new PointF(cx+4,cy-2)});
+            };
+            cover.MouseDown+=delegate(object sender,MouseEventArgs args)
+            {
+                if(date.IsDisposed||!date.IsHandleCreated)return;
+                date.Focus();
+                int x=date.Width-10,y=date.Height/2;
+                IntPtr position=(IntPtr)((y<<16)|(x&0xFFFF));
+                SendMessage(date.Handle,0x0201,IntPtr.Zero,position);
+                SendMessage(date.Handle,0x0202,IntPtr.Zero,position);
+            };
+            date.ValueChanged+=delegate{cover.Invalidate();};
+            date.GotFocus+=delegate{cover.Invalidate();};
+            date.LostFocus+=delegate{cover.Invalidate();};
+            date.SizeChanged+=delegate{cover.Bounds=date.Bounds;};
+            date.LocationChanged+=delegate{cover.Bounds=date.Bounds;};
+            date.Parent.Controls.Add(cover);
+            // 追加在集合末尾就是最上层;BringToFront 在控件还不可见时改不动原生 Z 序。
+            // 立刻建句柄,否则首帧与离屏绘制都拿不到这层面板。
+            IntPtr handle=cover.Handle;
+        }
+
+        // FlatStyle.Flat 的勾选框/单选框字形由系统按固定浅色画,FlatAppearance 与 BackColor 都管不到它,
+        // 深色主题下就是一块浅蓝方块;只能先盖掉原生字形再自己画。
+        private const int GlyphSize=14;
+        private static void DrawCheckGlyph(Graphics g,CheckBox box)
+        {
+            ArtTheme theme=ArtTheme.Current;
+            int top=(box.ClientSize.Height-GlyphSize)/2;
+            using(SolidBrush clear=new SolidBrush(box.BackColor))g.FillRectangle(clear,0,top,GlyphSize,GlyphSize);
+            bool on=box.Checked;
+            using(GraphicsPath path=UiPrimitives.RoundedRect(0,top,GlyphSize,GlyphSize,3f))
+            using(SolidBrush fill=new SolidBrush(on?theme.Accent:theme.Background))
+            using(Pen edge=new Pen(on?theme.Accent:theme.Line))
+            {
+                g.FillPath(fill,path);g.DrawPath(edge,path);
+            }
+            if(!on)return;
+            using(Pen mark=new Pen(theme.OnAccent,1.8f))
+                g.DrawLines(mark,new PointF[]{new PointF(3.5f,top+7.5f),new PointF(6f,top+10f),new PointF(10.5f,top+4.5f)});
+        }
+        private static void DrawRadioGlyph(Graphics g,RadioButton radio)
+        {
+            ArtTheme theme=ArtTheme.Current;
+            int top=(radio.ClientSize.Height-GlyphSize)/2;
+            using(SolidBrush clear=new SolidBrush(radio.BackColor))g.FillRectangle(clear,0,top,GlyphSize,GlyphSize);
+            bool on=radio.Checked;
+            RectangleF ring=new RectangleF(.5f,top+.5f,GlyphSize-1,GlyphSize-1);
+            using(SolidBrush fill=new SolidBrush(on?theme.Accent:theme.Background))g.FillEllipse(fill,ring);
+            using(Pen edge=new Pen(on?theme.Accent:theme.Line))g.DrawEllipse(edge,ring);
+            if(on)using(SolidBrush dot=new SolidBrush(theme.OnAccent))g.FillEllipse(dot,ring.X+4,ring.Y+4,ring.Width-8,ring.Height-8);
+        }
+
         protected static void Style(Control control)
         {
             ArtTheme theme=ArtTheme.Current;
@@ -347,13 +461,69 @@ namespace KeyMouseStats
                 button.BackColor=theme.Raised;button.UseVisualStyleBackColor=false;
             }
             ComboBox combo=control as ComboBox;if(combo!=null)combo.FlatStyle=FlatStyle.Flat;
+            CheckBox check=control as CheckBox;
+            if(check!=null)
+            {
+                check.FlatStyle=FlatStyle.Flat;check.UseVisualStyleBackColor=false;check.FlatAppearance.BorderSize=0;
+                check.Paint+=delegate(object sender,PaintEventArgs args){DrawCheckGlyph(args.Graphics,check);};
+            }
+            RadioButton radio=control as RadioButton;
+            if(radio!=null)
+            {
+                radio.FlatStyle=FlatStyle.Flat;radio.UseVisualStyleBackColor=false;radio.FlatAppearance.BorderSize=0;
+                radio.Paint+=delegate(object sender,PaintEventArgs args){DrawRadioGlyph(args.Graphics,radio);};
+            }
+            TextBox box=control as TextBox;
+            if(box!=null&&!(box.Parent is NumericUpDown))
+            {
+                box.BorderStyle=BorderStyle.FixedSingle;
+                ApplyScrollbarTheme(box);
+                // 只读多行框一拿到焦点就被系统整段选中,深色底上是一整块系统蓝。
+                // 焦点事件早于原生选中,只能再排一帧清一次。
+                if(box.ReadOnly)box.GotFocus+=delegate
+                {
+                    box.SelectionLength=0;
+                    if(box.IsHandleCreated)box.BeginInvoke((MethodInvoker)delegate{box.SelectionLength=0;});
+                };
+            }
+            NumericUpDown upDown=control as NumericUpDown;
+            if(upDown!=null)
+            {
+                upDown.BorderStyle=BorderStyle.FixedSingle;
+                // 自带的上下箭头按钮由系统主题绘制,深色底下是一块白;直接换成主题色的小箭头。
+                if(upDown.Controls.Count>0)
+                {
+                    Control arrows=upDown.Controls[0];
+                    arrows.BackColor=theme.Card;arrows.ForeColor=theme.Muted;
+                    arrows.Paint+=delegate(object sender,PaintEventArgs args)
+                    {
+                        Rectangle area=args.ClipRectangle;
+                        using(SolidBrush brush=new SolidBrush(theme.Card))args.Graphics.FillRectangle(brush,area);
+                        using(Pen edge=new Pen(theme.Line))args.Graphics.DrawLine(edge,0,0,0,area.Height-1);
+                        int mid=area.Width/2,quarter=area.Height/4;
+                        using(Pen chevron=new Pen(theme.Muted,Math.Max(1f,area.Width/12f)))
+                        {
+                            args.Graphics.DrawLines(chevron,new Point[]{new Point(mid-quarter/2,quarter+quarter/2),new Point(mid,quarter),new Point(mid+quarter/2,quarter+quarter/2)});
+                            args.Graphics.DrawLines(chevron,new Point[]{new Point(mid-quarter/2,quarter*3-quarter/2),new Point(mid,quarter*3),new Point(mid+quarter/2,quarter*3-quarter/2)});
+                        }
+                    };
+                }
+            }
             DateTimePicker date=control as DateTimePicker;
-            if(date!=null) { date.CalendarMonthBackground=theme.Card;date.CalendarForeColor=theme.Text;date.CalendarTitleBackColor=theme.Raised;date.CalendarTitleForeColor=theme.Text;date.CalendarTrailingForeColor=theme.Muted; }
+            if(date!=null)
+            {
+                date.CalendarMonthBackground=theme.Card;date.CalendarForeColor=theme.Text;date.CalendarTitleBackColor=theme.Raised;date.CalendarTitleForeColor=theme.Text;date.CalendarTrailingForeColor=theme.Muted;
+                date.BackColor=theme.Card;date.ForeColor=theme.Text;
+            }
             Label label=control as Label;if(label!=null)label.BackColor=Color.Transparent;
             ListView list=control as ListView;
             if(list!=null)
             {
                 list.BorderStyle=BorderStyle.FixedSingle;list.GridLines=false;list.OwnerDraw=true;
+                FitLastColumn(list);
+                list.ClientSizeChanged+=delegate{FitLastColumn(list);DarkScrollbar(list);};
+                list.ColumnWidthChanged+=delegate{FitLastColumn(list);};
+                ApplyScrollbarTheme(list);
                 list.DrawColumnHeader+=delegate(object sender,DrawListViewColumnHeaderEventArgs args)
                 {
                     using(SolidBrush brush=new SolidBrush(theme.Raised))args.Graphics.FillRectangle(brush,args.Bounds);

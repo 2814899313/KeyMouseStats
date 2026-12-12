@@ -129,6 +129,7 @@ namespace KeyMouseStats
     {
         private readonly DateTimePicker _start = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd" };
         private readonly DateTimePicker _end = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd" };
+        private readonly float _uiScale = UiPrimitives.Metrics.DpiScale();
 
         public DateTime Start { get { return _start.Value.Date; } }
         public DateTime End { get { return _end.Value.Date; } }
@@ -137,7 +138,7 @@ namespace KeyMouseStats
         {
             Text = "自定义区间"; FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Microsoft YaHei UI", 9f); ClientSize = new Size(360, 152);
+            Font = UiPrimitives.Metrics.TextFont(9f, _uiScale, FontStyle.Regular); ClientSize = new Size(360, 152);
             _start.Value = start; _end.Value = end;
             Label first = new Label { Text = "开始日期", TextAlign = ContentAlignment.MiddleLeft };
             Label last = new Label { Text = "结束日期", TextAlign = ContentAlignment.MiddleLeft };
@@ -150,6 +151,16 @@ namespace KeyMouseStats
             ok.SetBounds(158, 118, 76, 28); cancel.SetBounds(244, 118, 76, 28);
             Controls.AddRange(new Control[] { first, last, hint, _start, _end, ok, cancel });
             AcceptButton = ok; CancelButton = cancel;
+            ScaleContent();
+        }
+
+        /// <summary>AutoScaleMode.None 下坐标不跟 DPI 走,建完控件统一按当前屏幕比例放大。</summary>
+        private void ScaleContent()
+        {
+            if (Math.Abs(_uiScale - 1f) < 0.01f) return;
+            ClientSize = new Size(UiPrimitives.Metrics.Scale(360, _uiScale), UiPrimitives.Metrics.Scale(152, _uiScale));
+            foreach (Control control in Controls)
+                control.Bounds = UiPrimitives.Metrics.ScaleBounds(control.Bounds, _uiScale);
         }
     }
 

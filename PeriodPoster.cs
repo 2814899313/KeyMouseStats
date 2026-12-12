@@ -66,7 +66,7 @@ namespace KeyMouseStats
 
                     RectangleF sheet = new RectangleF(Margin, Margin,
                         LogicalWidth - Margin * 2f, canvasHeight - Margin * 2f);
-                    using (GraphicsPath path = DailyReportPoster.Rounded(sheet.X, sheet.Y, sheet.Width, sheet.Height, 30f))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(sheet.X, sheet.Y, sheet.Width, sheet.Height, 30f))
                     {
                         using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface)) g.FillPath(fill, path);
                         using (Pen border = new Pen(DailyReportPoster.CLine2, 1f)) g.DrawPath(border, path);
@@ -347,7 +347,7 @@ namespace KeyMouseStats
 
                 if (day.HasData)
                 {
-                    using (GraphicsPath path = DailyReportPoster.Rounded(bx, by, barW, bh, 7f))
+                    using (GraphicsPath path = UiPrimitives.RoundedRect(bx, by, barW, bh, 7f))
                     {
                         if (day.Date == report.BestDay)
                         {
@@ -375,7 +375,7 @@ namespace KeyMouseStats
 
             float ax = x + leftW + gap;
             float ay = top + 44f;
-            using (GraphicsPath box = DailyReportPoster.Rounded(ax, ay, asideW, 254f, 20f))
+            using (GraphicsPath box = UiPrimitives.RoundedRect(ax, ay, asideW, 254f, 20f))
             {
                 using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface2)) g.FillPath(fill, box);
                 using (Pen border = new Pen(DailyReportPoster.CLine, 1f)) g.DrawPath(border, box);
@@ -554,9 +554,9 @@ namespace KeyMouseStats
             DailyReportPoster.Draw(g, label, f.HabitKey, DailyReportPoster.CText2, x, y);
             float trackX = x + 44f;
             float trackW = w - 44f - 44f;
-            using (GraphicsPath track = DailyReportPoster.Rounded(trackX, y + 8f, trackW, 6f, 3f))
+            using (GraphicsPath track = UiPrimitives.RoundedRect(trackX, y + 8f, trackW, 6f, 3f))
             using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface3)) g.FillPath(fill, track);
-            using (GraphicsPath fill = DailyReportPoster.Rounded(trackX, y + 8f, Math.Max(2f, trackW * (float)share), 6f, 3f))
+            using (GraphicsPath fill = UiPrimitives.RoundedRect(trackX, y + 8f, Math.Max(2f, trackW * (float)share), 6f, 3f))
             using (SolidBrush brush = new SolidBrush(accent)) g.FillPath(brush, fill);
             DrawRight(g, (share * 100).ToString("0", CultureInfo.InvariantCulture) + "%",
                 f.HabitCount, DailyReportPoster.CText, x + w, y + 2f);
@@ -673,7 +673,7 @@ namespace KeyMouseStats
                 float cy = gridTop + 18f + row * (cellH + cellGap);
                 PeriodDay data = FindDay(report, day);
                 bool future = data == null || data.Date > report.End;
-                using (GraphicsPath cell = DailyReportPoster.Rounded(cx, cy, cellW, cellH, 7f))
+                using (GraphicsPath cell = UiPrimitives.RoundedRect(cx, cy, cellW, cellH, 7f))
                 {
                     using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface2)) g.FillPath(fill, cell);
                     if (!future && data != null && data.HasData && data.ActiveSeconds > 0)
@@ -695,7 +695,7 @@ namespace KeyMouseStats
 
             float ax = x + leftW + gap;
             float ay = top + 44f;
-            using (GraphicsPath box = DailyReportPoster.Rounded(ax, ay, asideW, 232f, 20f))
+            using (GraphicsPath box = UiPrimitives.RoundedRect(ax, ay, asideW, 232f, 20f))
             {
                 using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface2)) g.FillPath(fill, box);
                 using (Pen border = new Pen(DailyReportPoster.CLine, 1f)) g.DrawPath(border, box);
@@ -736,7 +736,7 @@ namespace KeyMouseStats
             for (int i = 0; i < 4; i++)
             {
                 int alpha = 36 + i * 48;
-                using (GraphicsPath r = DailyReportPoster.Rounded(x + 18f + i * 14f, y + 2f, 10f, 10f, 3f))
+                using (GraphicsPath r = UiPrimitives.RoundedRect(x + 18f + i * 14f, y + 2f, 10f, 10f, 3f))
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, accent))) g.FillPath(b, r);
             }
             DailyReportPoster.Draw(g, "多", f.ChartSmall, DailyReportPoster.CMuted, x + 18f + 4 * 14f + 4f, y + 4f);
@@ -883,7 +883,7 @@ namespace KeyMouseStats
             {
                 PeriodWeek week = report.Weeks[i];
                 float cx = x + i * (cardW + gap);
-                using (GraphicsPath card = DailyReportPoster.Rounded(cx, cardTop, cardW, cardH, 12f))
+                using (GraphicsPath card = UiPrimitives.RoundedRect(cx, cardTop, cardW, cardH, 12f))
                 {
                     using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface2)) g.FillPath(fill, card);
                     using (Pen border = new Pen(DailyReportPoster.CLine, 1f)) g.DrawPath(border, card);
@@ -903,7 +903,7 @@ namespace KeyMouseStats
                     float bh = (float)(week.Days[k].ActiveSeconds / dayMax) * 30f;
                     if (bh < 2f) bh = 2f;
                     float bx = cx + 12f + k * slot;
-                    using (GraphicsPath bar = DailyReportPoster.Rounded(bx, barY + 30f - bh, Math.Max(2f, slot * 0.56f), bh, 2f))
+                    using (GraphicsPath bar = UiPrimitives.RoundedRect(bx, barY + 30f - bh, Math.Max(2f, slot * 0.56f), bh, 2f))
                     using (SolidBrush brush = new SolidBrush(Color.FromArgb(150, accent))) g.FillPath(brush, bar);
                 }
                 double avg = week.Days.Count > 0 ? week.ActiveSeconds / 3600.0 / week.Days.Count : 0;
@@ -961,7 +961,7 @@ namespace KeyMouseStats
         private static void DrawExtreme(Graphics g, DailyReportPoster.Fonts f, float x, float y, float w, float h,
             string label, string value, string note)
         {
-            using (GraphicsPath box = DailyReportPoster.Rounded(x, y, w, h, 12f))
+            using (GraphicsPath box = UiPrimitives.RoundedRect(x, y, w, h, 12f))
             {
                 using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface2)) g.FillPath(fill, box);
                 using (Pen border = new Pen(DailyReportPoster.CLine, 1f)) g.DrawPath(border, box);
@@ -995,7 +995,7 @@ namespace KeyMouseStats
             if (tx + tw > plotR - 6f) tx = point.X - tw - 10f;
             if (tx < plotL + 4f) tx = plotL + 4f;
             float ty = Math.Max(plotT + 12f, point.Y - 30f);
-            using (GraphicsPath path = DailyReportPoster.Rounded(tx, ty, tw, 24f, 7f))
+            using (GraphicsPath path = UiPrimitives.RoundedRect(tx, ty, tw, 24f, 7f))
             {
                 using (SolidBrush fill = new SolidBrush(DailyReportPoster.CSurface3)) g.FillPath(fill, path);
                 using (Pen border = new Pen(DailyReportPoster.CLine2, 1f)) g.DrawPath(border, path);

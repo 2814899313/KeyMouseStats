@@ -13,6 +13,66 @@ using System.Windows.Forms;
 
 namespace KeyMouseStats
 {
+    /// <summary>
+    /// 客户区布局计算与窗体解耦，便于覆盖不同 DPI / 工作区高度而不创建真实窗体。
+    /// </summary>
+    internal static class DataSettingsDialogLayout
+    {
+        internal static readonly Size DesignClientSize = new Size(620, 1116);
+        internal const int WorkingAreaMargin = 8;
+
+        internal static Size ContentSize(float dpiScale)
+        {
+            // 最右侧列表到 x=600，余下空间留给垂直滚动条，避免无谓的横向滚动。
+            return new Size(Scale(600, dpiScale), Scale(DesignClientSize.Height, dpiScale));
+        }
+
+        internal static Size PreferredClientSize(float dpiScale, int verticalScrollBarWidth)
+        {
+            Size content = ContentSize(dpiScale);
+            int bar = Math.Max(0, verticalScrollBarWidth);
+            return new Size(Math.Max(Scale(DesignClientSize.Width, dpiScale),
+                content.Width + bar + Scale(4, dpiScale)), content.Height);
+        }
+
+        internal static Rectangle ScaleBounds(Rectangle bounds, float dpiScale)
+        {
+            return UiPrimitives.Metrics.ScaleBounds(bounds, dpiScale);
+        }
+
+        private static int Scale(int value, float dpiScale)
+        {
+            return UiPrimitives.Metrics.Scale(value, dpiScale);
+        }
+
+        internal static Size FitClientSize(Size desired, Size workArea, Size nonClient, int margin)
+        {
+            int width = Math.Max(1, desired.Width);
+            int height = Math.Max(1, desired.Height);
+            int safeMargin = Math.Max(0, margin);
+            if (workArea.Width > 0)
+            {
+                int availableWidth = Math.Max(1, workArea.Width - Math.Max(0, nonClient.Width) - safeMargin);
+                width = Math.Min(width, availableWidth);
+            }
+            if (workArea.Height > 0)
+            {
+                int availableHeight = Math.Max(1, workArea.Height - Math.Max(0, nonClient.Height) - safeMargin);
+                height = Math.Min(height, availableHeight);
+            }
+            return new Size(width, height);
+        }
+
+        internal static Point CenterInWorkingArea(Size windowSize, Rectangle workArea, Rectangle ownerBounds)
+        {
+            Rectangle center = ownerBounds.IsEmpty ? workArea : ownerBounds;
+            int x = center.Left + (center.Width - windowSize.Width) / 2;
+            int y = center.Top + (center.Height - windowSize.Height) / 2;
+            return new Point(Math.Max(workArea.Left, Math.Min(x, workArea.Right - windowSize.Width)),
+                Math.Max(workArea.Top, Math.Min(y, workArea.Bottom - windowSize.Height)));
+        }
+    }
+
     internal sealed class DataSettingsDialog : ThemedDialog
     {
         private readonly NumericUpDown _keep = new NumericUpDown { Minimum = 1, Maximum = 60, Value = 7 };
@@ -28,13 +88,18 @@ namespace KeyMouseStats
         private readonly CheckBox _retentionForever = new CheckBox { Text = "永久保留" };
         /// <summary>1.8.0:已归档月份一览。超期日折进月度归档后,按住时长就在这里看。</summary>
         private readonly ListView _archives = new ListView { View = View.Details, FullRowSelect = true, BorderStyle = BorderStyle.FixedSingle };
+        private readonly float _uiScale;
         private ImportPreview _preview;
 
         public DataSettingsDialog()
         {
+            SuspendLayout();
+            _uiScale = DetectScale();
             Text = "数据管理"; FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent;
-            MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Microsoft YaHei UI", 9f); ClientSize = new Size(620, 1116);
+            MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            Font = UiPrimitives.Metrics.TextFont(9f, _uiScale, FontStyle.Regular); ClientSize = DataSettingsDialogLayout.DesignClientSize;
+            // 在控件建成后统一缩放坐标，避免旧版 WinForms 对 Label 重复自动缩放。
+            AutoScaleMode = AutoScaleMode.None;
             _keep.Value = Math.Max(1, Math.Min(60, Store.BackupKeep));
 
             Label backupTitle = Header("备份");
@@ -186,6 +251,59 @@ namespace KeyMouseStats
             RefreshBackupStatus();
             RefreshArchives();
             UpdateImportSummary();
+            ScaleContent();
+            ResumeLayout(true);
+        }
+
+        private static float DetectScale()
+        {
+            return UiPrimitives.Metrics.DpiScale();
+        }
+
+        private void ScaleContent()
+        {
+            foreach (Control control in Controls)
+            {
+                control.Bounds = DataSettingsDialogLayout.ScaleBounds(control.Bounds, _uiScale);
+                ListView list = control as ListView;
+                if (list != null)
+                    foreach (ColumnHeader column in list.Columns)
+                        column.Width = (int)Math.Round(column.Width * _uiScale);
+            }
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            // 句柄创建后才能得到准确的非客户区尺寸；此时再按实际所在屏幕夹紧窗口。
+            FitToWorkingArea();
+        }
+
+        private void FitToWorkingArea()
+        {
+            // 先移除滚动条，避免把其宽高误计为窗口边框。
+            AutoScroll = false;
+            try
+            {
+                Screen screen = Screen.FromControl(Owner == null ? this : Owner);
+                Rectangle work = screen == null ? SystemInformation.WorkingArea : screen.WorkingArea;
+                Size nonClient = new Size(Math.Max(0, Width - ClientSize.Width),
+                    Math.Max(0, Height - ClientSize.Height));
+                ClientSize = DataSettingsDialogLayout.FitClientSize(
+                    DataSettingsDialogLayout.PreferredClientSize(_uiScale, SystemInformation.VerticalScrollBarWidth),
+                    work.Size, nonClient, DataSettingsDialogLayout.WorkingAreaMargin);
+                StartPosition = FormStartPosition.Manual;
+                Location = DataSettingsDialogLayout.CenterInWorkingArea(Size, work,
+                    Owner == null ? Rectangle.Empty : Owner.Bounds);
+            }
+            catch
+            {
+                // 屏幕信息不可用时保留当前尺寸；滚动内容仍然可访问。
+            }
+
+            // 短工作区只缩小可视区域，保留完整的缩放内容并用滚动条访问底部功能。
+            AutoScrollMinSize = DataSettingsDialogLayout.ContentSize(_uiScale);
+            AutoScroll = true;
         }
 
         /// <summary>1.8.0:列出已归档月份(新的在前),含按住时长与墙钟占用。</summary>
@@ -216,9 +334,9 @@ namespace KeyMouseStats
             }
         }
 
-        private static Label Header(string text)
+        private Label Header(string text)
         {
-            Label label = new Label { Text = text, Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold) };
+            Label label = new Label { Text = text, Font = UiPrimitives.Metrics.TextFont(10f, _uiScale, FontStyle.Bold) };
             return label;
         }
 
