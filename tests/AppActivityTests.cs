@@ -77,6 +77,37 @@ internal static class AppActivityTests
         Check(AppActivity.Category(casing) == 2, "path case normalization");
         rows = AppActivity.Aggregate(new DayRecord[] { day }, true, out categories);
         Check(rows.Count == 4, "window view preserves titles plus legacy");
+
+        // 待标注筛选:先筛未分类窗口再按粒度汇总,跨用途的应用不再整行漏掉。
+        DayRecord mixedDay = new DayRecord { Keys = 12 };
+        AppUsage labelled = new AppUsage { ProcessPath = @"C:\mix\app.exe", Title = "已标注窗口" };
+        AppUsage unlabelled = new AppUsage { ProcessPath = @"C:\mix\app.exe", Title = "没标注的窗口" };
+        AppActivity.Rules[AppActivity.WindowRuleKey(labelled)] = 0;
+        for (int i = 0; i < 4; i++) AppActivity.Record(mixedDay, labelled, 0);
+        for (int i = 0; i < 5; i++) AppActivity.Record(mixedDay, unlabelled, 0);
+        long[] mixedCategories;
+        int pending;
+        List<AppActivity.Row> mixedRows = AppActivity.Aggregate(new DayRecord[] { mixedDay }, false, out mixedCategories);
+        Check(mixedRows.Count == 2 && mixedRows[0].Category == -1 && mixedRows[0].Keys == 9, "unfiltered application row spans categories");
+        Check(mixedCategories[0] == 4 && mixedCategories[4] == 8, "unfiltered totals keep legacy inside unclassified");
+        mixedRows = AppActivity.Aggregate(new DayRecord[] { mixedDay }, false, true, out mixedCategories, out pending);
+        Check(mixedRows.Count == 1 && mixedRows[0].Category == 4 && mixedRows[0].Keys == 5, "filter keeps the partly labelled app at application granularity");
+        Check(mixedCategories[0] == 0 && mixedCategories[4] == 5 && pending == 1, "filtered totals drop labelled windows and legacy");
+        mixedRows = AppActivity.Aggregate(new DayRecord[] { mixedDay }, true, true, out mixedCategories, out pending);
+        Check(mixedRows.Count == 1 && mixedRows[0].Name == unlabelled.Title && pending == 1, "same filter at window granularity lists the window itself");
+        DayRecord nextDay = new DayRecord { Keys = 3, Clicks = 1, Wheel = 1 };
+        AppUsage repeatedWindow = new AppUsage { ProcessPath = unlabelled.ProcessPath.ToUpperInvariant(), Title = unlabelled.Title };
+        for (int i = 0; i < 3; i++) AppActivity.Record(nextDay, repeatedWindow, 0);
+        AppActivity.Record(nextDay, repeatedWindow, 1);
+        AppActivity.Record(nextDay, repeatedWindow, 2);
+        mixedRows = AppActivity.Aggregate(new DayRecord[] { mixedDay, nextDay }, false, true, out mixedCategories, out pending);
+        Check(pending == 1 && mixedRows.Count == 1, "pending application count deduplicates the same window across days and path casing");
+        Check(mixedRows[0].Keys == 8 && mixedRows[0].Clicks == 1 && mixedRows[0].Wheel == 1, "filtered multi-day input totals preserve every day's usage");
+        mixedRows = AppActivity.Aggregate(new DayRecord[] { mixedDay, nextDay }, true, true, out mixedCategories, out pending);
+        Check(pending == 1 && mixedRows.Count == 1 && mixedRows[0].Keys == 8, "pending window count matches distinct rows across days");
+        AppActivity.Aggregate(new DayRecord[] { mixedDay, nextDay }, false, false, out mixedCategories, out pending);
+        Check(pending == 1 && mixedCategories[0] == 4 && mixedCategories[4] == 11, "pending count stays stable without filtering and keeps legacy totals");
+        AppActivity.Rules.Remove(AppActivity.WindowRuleKey(labelled));
         DayRecord decoded = new DayRecord();
         AppActivity.LoadRecord(decoded, AppActivity.Serialize(day.Apps[docs.Id]));
         Check(decoded.Apps[docs.Id].Clicks == 2 && decoded.Apps[docs.Id].Title == docs.Title, "unicode delimiters and newline round trip");

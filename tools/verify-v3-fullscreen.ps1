@@ -4,14 +4,17 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $env:LOCALAPPDATA ('Temp\opencode\kms-v3-verify-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
-Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Extension -in @('.cs','.bat','.rsp','.manifest') } | Copy-Item -Destination $work
+Get-ChildItem -LiteralPath $root -File -Filter '*.bat' | Copy-Item -Destination $work
+New-Item -ItemType Directory -Path (Join-Path $work 'src'), (Join-Path $work 'tools') | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'src\V3') -Destination (Join-Path $work 'src') -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'tools\build') -Destination (Join-Path $work 'tools') -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'assets') -Destination $work -Recurse
 New-Item -ItemType Directory -Path (Join-Path $work 'tests') | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File -Filter '*.cs' | Copy-Item -Destination (Join-Path $work 'tests')
 
 # Only the validation copy changes its default data path. _redirected remains
 # false so PersistenceGuardTests still exercises the unarmed persistence guard.
-$widgetPath = Join-Path $work 'KeyMouseWidget.cs'
+$widgetPath = Join-Path $work 'src\V3\App\KeyMouseWidget.cs'
 $widget = [IO.File]::ReadAllText($widgetPath)
 $originalWidget = $widget
 $defaultLine = [regex]::Match($widget, 'return Path.Combine\(Environment.GetFolderPath\(Environment.SpecialFolder.ApplicationData\), "[^"\r\n]+"\);').Value

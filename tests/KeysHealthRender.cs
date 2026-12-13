@@ -138,20 +138,20 @@ internal static class KeysHealthRender
             Application.DoEvents();
             Render(form, Path.Combine(output, "keys-health-100.png"));
 
-            SetField(form, "_s", 1.5f);
             form.ClientSize = new Size(1608, 1000);
+            SetField(form, "_s", 1.5f);
             typeof(Dashboard).GetMethod("LayoutHealthHosts", Private).Invoke(form, null);
             Application.DoEvents();
             Render(form, Path.Combine(output, "keys-health-150.png"));
 
-            SetField(form, "_s", 1.75f);
             form.ClientSize = new Size(1876, 1000);
+            SetField(form, "_s", 1.75f);
             typeof(Dashboard).GetMethod("LayoutHealthHosts", Private).Invoke(form, null);
             Application.DoEvents();
             Render(form, Path.Combine(output, "keys-health-175.png"));
 
-            SetField(form, "_s", 1f);
             form.ClientSize = new Size(1072, 724);
+            SetField(form, "_s", 1f);
             typeof(Dashboard).GetMethod("ApplyChip", Private).Invoke(form, new object[] { Dashboard.HealthDeviceChipBase });
             typeof(Dashboard).GetMethod("ApplyChip", Private).Invoke(form, new object[] { Dashboard.MouseHealthChipBase });
             Application.DoEvents();

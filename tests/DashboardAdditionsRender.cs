@@ -85,10 +85,10 @@ internal static class DashboardAdditionsRender
             object keys = Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 3);
             Set(form, "_tab", keys); Set(form, "_keyView", 0); Set(form, "_keyMetric", 0); Set(form, "_keyRange", 0); Render(form, Path.Combine(output, "dashboard-keys-redesign.png"));
             CheckPeripheralChip(form, "100%");
-            Set(form, "_s", 1.5f); form.ClientSize = new Size(1608, 1000);
+            form.ClientSize = new Size(1608, 1000); Set(form, "_s", 1.5f);
             RenderSized(form, Path.Combine(output, "dashboard-keys-health-150.png"));
             CheckPeripheralChip(form, "150%/negative-ElasticH");
-            Set(form, "_s", 1f); form.ClientSize = new Size(1072, 724);
+            form.ClientSize = new Size(1072, 724); Set(form, "_s", 1f);
             object apps = Enum.ToObject(typeof(Dashboard).GetNestedType("TabId", BindingFlags.NonPublic), 4);
             Set(form, "_tab", apps); Set(form, "_appDays", 7);
             Render(form, Path.Combine(output, "dashboard-apps-table.png"));

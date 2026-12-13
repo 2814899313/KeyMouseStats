@@ -74,7 +74,7 @@ internal static class PeripheralBatteryRender
     }
     private static void Draw(Dashboard form, string output, string name, int width, int height, float scale)
     {
-        Set(form, "_s", scale); form.MinimumSize = Size.Empty; form.ClientSize = new Size(width,height);
+        form.MinimumSize = Size.Empty; form.ClientSize = new Size(width,height); Set(form, "_s", scale);
         Set(form, "_paintedTheme", Store.ThemeId); Set(form, "_themeScrim", Color.Empty);
         Set(form, "_sceneCacheValid", false);
         using (Bitmap b = new Bitmap(width,height)) using (Graphics g = Graphics.FromImage(b))

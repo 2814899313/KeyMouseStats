@@ -124,13 +124,20 @@ test.bat --logic-only :: 只跑逻辑测试，供 CI 使用
 
 V3 发布前可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\v3-preflight.ps1`：在独立临时副本构建两种版本并运行逻辑测试，生成日志与人工验收记录。可选渲染/基准、输出目录和真实 DPI / 多屏 / 长测要求见 [V3 发布前验收](docs/planning/v3-release-acceptance.md)。
 
-版本号只有一个来源：`Version.cs` 中的 `BuildInfo.Version` / `BuildInfo.FileVersion`。日常改动记录在 Changelog 的「未发布」部分，正式发布时整理为一个版本；发布说明从这份摘要生成。版本、标签、Changelog 或技术说明不一致时，Release 工作流会拒绝发布。流程见 [发布指南](docs/releasing.md)。
+版本号只有一个来源：`src/V3/App/Version.cs` 中的 `BuildInfo.Version` / `BuildInfo.FileVersion`。日常改动记录在 Changelog 的「未发布」部分，正式发布时整理为一个版本；发布说明从这份摘要生成。版本、标签、Changelog 或技术说明不一致时，Release 工作流会拒绝发布。流程见 [发布指南](docs/releasing.md)。
 
 ## 项目结构
 
 ```
 KeyMouseStats/
-├─ *.cs                 产品源码（单工程，csc 直接编译）
+├─ src/V3/              V3 产品源码（单工程，csc 直接编译）
+│  ├─ App/              程序入口、托盘、小组件、版本与 manifest
+│  ├─ Input/            键鼠采集、设备识别、电量协议
+│  ├─ Statistics/       统计、分类、心流与成就计算
+│  ├─ Storage/          存档、数据库、迁移、数据导入与清理
+│  ├─ UI/               页面、布局、公共控件与交互
+│  ├─ Themes/           内置主题、自定义皮肤与图标
+│  └─ Reports/          日报、周报、详情报告与导出
 ├─ assets/              主题与图标资源（构建时嵌入 EXE）
 ├─ tests/               逻辑测试与预览渲染脚本
 ├─ docs/
@@ -145,9 +152,12 @@ KeyMouseStats/
 ├─ design/              交互设计原型
 ├─ rime/                可选的 Rime 上屏记录插件
 ├─ tools/               构建、发布与诊断脚本
+│  └─ build/            共用的 V3 源码与内嵌资源清单
 ├─ build.bat / build-clean.bat / test.bat
 └─ .github/workflows/   构建与发布 CI
 ```
+
+完整版、清爽版和测试共用 `tools/build/v3-sources.rsp`，自动包含 `src/V3/` 下的全部 `.cs`；新增源码放入对应目录即可。目录按现有文件的主要职责归类，所有源码仍编译为同一个程序集；V4 的 `src/Kms.*` 由独立分支维护。
 
 ## 文档
 

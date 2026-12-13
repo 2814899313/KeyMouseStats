@@ -1,0 +1,3 @@
+# Shared by the full edition, clean edition, tests and render tools.
+# Source paths are relative to the repository root.
+/recurse:"src\V3\*.cs"

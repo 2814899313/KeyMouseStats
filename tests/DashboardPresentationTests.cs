@@ -254,14 +254,14 @@ internal static class DashboardPresentationTests
             Marshal.Copy(new int[] { expected.Left, expected.Top, expected.Right, expected.Bottom }, 0, memory, 4);
             InvokeWndProc(form, 0x02E0, (IntPtr)(144 | (144 << 16)), memory); // WM_DPICHANGED
             Check(form.Bounds == expected, "WM_DPICHANGED adopts the suggested rectangle during drag");
-            Check(Math.Abs((float)Get(form, "_s") - 1.5f) < 0.001f, "WM_DPICHANGED updates the scale factor");
+            Check(Math.Abs((float)Get(form, "_dpiScale") - 1.5f) < 0.001f, "WM_DPICHANGED updates the scale factor");
             Check(((Bitmap)Get(form, "_sceneCache")).Size == form.ClientSize && (bool)Get(form, "_sceneCacheValid"),
                 "WM_DPICHANGED finishes a cache for the suggested size");
 
             InvokeWndProc(form, 0x0232, IntPtr.Zero, IntPtr.Zero); // WM_EXITSIZEMOVE
             Check(!(bool)Get(form, "_inSizeMove"), "WM_EXITSIZEMOVE releases drag state");
             Check((bool)Get(form, "_sceneCacheValid"), "drag exit retains a complete scene");
-            Check(form.Bounds == expected && Math.Abs((float)Get(form, "_s") - 1.5f) < 0.001f,
+            Check(form.Bounds == expected && Math.Abs((float)Get(form, "_dpiScale") - 1.5f) < 0.001f,
                 "drag exit preserves the system rectangle and the last message DPI");
         }
         finally
@@ -323,8 +323,9 @@ internal static class DashboardPresentationTests
                 Marshal.Copy(new int[] { suggested.Left, suggested.Top, suggested.Right, suggested.Bottom }, 0, memory, 4);
                 InvokeWndProc(form, 0x02E0, (IntPtr)(dpis[i] | (dpis[i] << 16)), memory);
                 Check(form.Bounds == suggested, "cross-monitor DPI change adopts exact negative/offset/fullscreen RECT: " + i);
-                Check(Math.Abs((float)Get(form, "_s") - dpis[i] / 96f) < 0.001f
-                    && Math.Abs((float)Get(form, "_dpiScale") - dpis[i] / 96f) < 0.001f, "both DPI scale factors update together");
+                Check(Math.Abs((float)Get(form, "_dpiScale") - dpis[i] / 96f) < 0.001f
+                    && (float)Get(form, "_s") >= dpis[i] / 96f - 0.001f,
+                    "DPI factor updates and the drawing scale never drops below it");
                 Check(CacheReady(form), "cross-resolution DPI message synchronously builds final physical scene");
                 Check((bool)Get(form, "_maximized") == maximized, "DPI messages preserve logical maximize intent");
                 if (maximized) Check(form.Region == null, "maximized cross-monitor Region stays null");
@@ -350,7 +351,7 @@ internal static class DashboardPresentationTests
             Check(observed > 0, "real Bounds callbacks inspected the cache during monitor transitions");
             Rectangle finalBounds = form.Bounds;
             InvokeWndProc(form, 0x0232, IntPtr.Zero, IntPtr.Zero);
-            Check(form.Bounds == finalBounds && Math.Abs((float)Get(form, "_s") - 1f) < 0.001f,
+            Check(form.Bounds == finalBounds && Math.Abs((float)Get(form, "_dpiScale") - 1f) < 0.001f,
                 "drag exit does not re-clamp or re-scale the system final geometry");
             foreach (Timer timer in timers) Check(timer.Enabled, "drag exit restores each previously enabled timer");
             Call(form, "RefreshFromTimer");

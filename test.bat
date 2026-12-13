@@ -36,12 +36,9 @@ if not exist "%CSC%" (
 )
 pushd "%~dp0"
 
-set "CORE_SRC=KeyMouseWidget.cs Dashboard.cs MouseDistance.cs AppActivity.cs AppFlow.cs TrendCutoff.cs AxisScale.cs AppPanel.cs ActivityTime.cs ShortcutStats.cs Insights.cs Rhythm.cs RhythmLayout.cs RhythmSubviewLayout.cs RhythmSemantics.cs InsightSemanticColors.cs Themes.cs HourlyTrend.cs HourProfile.cs AppTelemetry.cs ReportDesign.cs ReportHabits.cs StatisticsReport.cs KeyboardHeatmap.cs ClickHeatmap.cs NikkiTheme.cs HaloTheme.cs ResidentTheme.cs GameHud.cs MinecraftTheme.cs ReleaseAnalytics.cs ReleaseReport.cs WuxiaTheme.cs EuroTruckTheme.cs OriTheme.cs GujianTheme.cs WeeklyReview.cs RangeAnalysis.cs RangeReport.cs DataManagement.cs DataSettingsDialog.cs Wellbeing.cs WellbeingSettingsDialog.cs FocusMonitor.cs FocusBreak.cs FocusPillForm.cs FocusBreakToast.cs PeripheralWear.cs PeripheralMouseWear.cs KeyboardDeviceIdentity.cs MouseDeviceIdentity.cs PeripheralHealthView.cs ClickScreenIdentity.cs StorageUsage.cs Version.cs Motion.cs KeyPalette.cs PressDuration.cs PressReport.cs HoldTrendReport.cs RimeLog.cs TextPanel.cs AutoStart.cs DailyReport.cs DailyReportPanel.cs DailyReportPoster.cs PeriodReport.cs PeriodPoster.cs AssemblyInfo.cs StatsStore.cs NativeBoot.cs KmsDb.cs UnixTime.cs KmsSchema.cs EventRing.cs DbWriter.cs V2Migrator.cs CategoryService.cs SampleData.cs LayoutFrame.cs FlowAnalyzer.cs ContextCost.cs TimelineWindow.cs PrivacyMask.cs ShellNotification.cs AutomationTrigger.cs TimelineDrag.cs FlowBoard.cs InsightsFlow.cs KmsPackage.cs BattleReport.cs DailyReportBattle.cs KmsUi.cs LayoutFlow.cs UiPrimitives.cs ChipLedger.cs CustomTheme.cs IconPack.cs SkinPrompt.cs CustomThemeDialog.cs StatsTimeRangeResolver.cs RetentionService.cs ThemedContextMenuRenderer.cs PreferencesCenter.cs"
-set "CORE_SRC=%CORE_SRC% @hanzi-sources.rsp @medal-sources.rsp @battery-sources.rsp"
+set "CORE_SRC=@"tools\build\v3-sources.rsp""
 set "TESTDIAG=tests\TestDiagnostics.cs"
-set "RES=/resource:"assets\eurotruck-overview.jpg",EuroTruckOverview /resource:"assets\eurotruck-trend.jpg",EuroTruckTrend /resource:"assets\eurotruck-hours.jpg",EuroTruckHours /resource:"assets\eurotruck-keys.jpg",EuroTruckKeys /resource:"assets\eurotruck-apps.jpg",EuroTruckApps /resource:"assets\eurotruck-insights.jpg",EuroTruckInsights /resource:"assets\eurotruck-widget.jpg",EuroTruckWidget /resource:"assets\eurotruck-icons.png",EuroTruckIcons /resource:"assets\wuxia-backgrounds.jpg",WuxiaBackgrounds /resource:"assets\wuxia-widget.jpg",WuxiaWidget /resource:"assets\wuxia-ui.png",WuxiaUi /resource:"assets\balatro-backgrounds.jpg",BalatroBackgrounds /resource:"assets\balatro-icons.png",BalatroIcons /resource:"assets\nikki-dream.jpg",NikkiDream /resource:"assets\nikki-emotes.png",NikkiEmotes /resource:"assets\nikki-pose-trend.jpg",NikkiPoseTrend /resource:"assets\nikki-pose-hours.jpg",NikkiPoseHours /resource:"assets\nikki-pose-keys.jpg",NikkiPoseKeys /resource:"assets\nikki-pose-apps.jpg",NikkiPoseApps /resource:"assets\nikki-pose-insights.jpg",NikkiPoseInsights /resource:"assets\halo-icons.png",HaloIcons /resource:"assets\halo-overview.jpg",HaloOverview /resource:"assets\halo-trend.jpg",HaloTrend /resource:"assets\halo-hours.jpg",HaloHours /resource:"assets\halo-keys.jpg",HaloKeys /resource:"assets\halo-apps.jpg",HaloApps /resource:"assets\halo-insights.jpg",HaloInsights /resource:"assets\resident-overview.jpg",ResidentOverview /resource:"assets\resident-trend.jpg",ResidentTrend /resource:"assets\resident-hours.jpg",ResidentHours /resource:"assets\resident-keys.jpg",ResidentKeys /resource:"assets\resident-apps.jpg",ResidentApps /resource:"assets\resident-insights.jpg",ResidentInsights /resource:"assets\resident-icons.png",ResidentIcons /resource:"assets\minecraft-overview.jpg",MinecraftOverview /resource:"assets\minecraft-trend.jpg",MinecraftTrend /resource:"assets\minecraft-hours.jpg",MinecraftHours /resource:"assets\minecraft-keys.jpg",MinecraftKeys /resource:"assets\minecraft-apps.jpg",MinecraftApps /resource:"assets\minecraft-insights.jpg",MinecraftInsights /resource:"assets\minecraft-icons.png",MinecraftIcons /resource:"assets\ori-overview.jpg",OriOverview /resource:"assets\ori-trend.jpg",OriTrend /resource:"assets\ori-hours.jpg",OriHours /resource:"assets\ori-keys.jpg",OriKeys /resource:"assets\ori-apps.jpg",OriApps /resource:"assets\ori-insights.jpg",OriInsights /resource:"assets\ori-text.jpg",OriText /resource:"assets\ori-day.jpg",OriDay /resource:"assets\ori-widget.jpg",OriWidget /resource:"assets\ori-icons.png",OriIcons /resource:"assets\ori-key-ornaments.png",OriKeyOrnaments /resource:"assets\ori-report.jpg",OriReport /resource:"assets\app-icon.ico",AppIcon"
-set "RES=%RES% @"theme-extra-resources.rsp""
-set "RESNATIVE=/resource:"assets\native\x64\e_sqlite3.dll",KmsNativeX64 /resource:"assets\native\x86\e_sqlite3.dll",KmsNativeX86"
+set "RES=@"tools\build\v3-resources.rsp""
 
 set "CACHE=%TEMP%\kms_test_cache"
 set "OUT=%CACHE%"
@@ -124,7 +121,12 @@ if "!SELECTED_LOGIC!"=="" if "!SELECTED_RENDERS!"=="" if not defined RUN_BENCH (
 > "%IVT%" echo // generated by test.bat
 for %%F in (tests\*.cs) do >> "%IVT%" echo [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("%%~nF")]
 
-> "%SIG%.new" powershell -NoProfile -Command "Get-ChildItem -File -Filter *.cs | Sort-Object Name | ForEach-Object { $_.Name + ';' + $_.LastWriteTimeUtc.Ticks + ';' + $_.Length }; Get-ChildItem tests\*.cs | Sort-Object Name | ForEach-Object { 'test-name:' + $_.BaseName }; $t=Get-Item test.bat; 'test.bat;' + $t.LastWriteTimeUtc.Ticks + ';' + $t.Length; $r=Get-Item theme-extra-resources.rsp; 'theme-extra-resources.rsp;' + $r.LastWriteTimeUtc.Ticks + ';' + $r.Length; $b=Get-Item battery-sources.rsp; 'battery-sources.rsp;' + $b.LastWriteTimeUtc.Ticks + ';' + $b.Length"
+> "%SIG%.new" powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $inputs = @(Get-ChildItem -LiteralPath src\V3 -Recurse -File -Filter *.cs) + @(Get-ChildItem -LiteralPath tools\build -File -Filter *.rsp) + @(Get-ChildItem -LiteralPath assets -Recurse -File) + @(Get-Item test.bat); $inputs | Sort-Object FullName | ForEach-Object { $_.FullName + ';' + $_.LastWriteTimeUtc.Ticks + ';' + $_.Length }; Get-ChildItem tests\*.cs | Sort-Object Name | ForEach-Object { 'test-name:' + $_.BaseName }"
+if errorlevel 1 (
+    echo [ERROR] Could not fingerprint test inputs.
+    popd
+    exit /b 1
+)
 powershell -NoProfile -Command "Get-ChildItem tests\*.cs | Sort-Object Name | ForEach-Object { $_.BaseName + ';' + $_.LastWriteTimeUtc.Ticks + ';' + $_.Length }" > "%TESTSIG%"
 
 set "NEED_CORE=0"
@@ -140,7 +142,7 @@ if "!NEED_CORE!"=="1" (
     echo [Core] compiling kms_test_core.dll ...
     "%CSC%" /nologo /target:library /platform:anycpu /optimize+ /warn:4 /warnaserror+ ^
         /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
-        %RES% %RESNATIVE% ^
+        %RES% ^
         /out:"%CORE%" %CORE_SRC% "%IVT%"
     if errorlevel 1 (
         del /q "%CORE%" 2>nul

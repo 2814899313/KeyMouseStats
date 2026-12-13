@@ -88,8 +88,9 @@ namespace KeyMouseStats
             if (id == 66 || id == 67 || id == 68 || id == 80 || id == 81) { _appView = id == 80 ? 3 : id == 81 ? 4 : id - 66; _appPage = 0; _comparePicked.Clear(); _appDetail = null; return; }
             if (id == 40) _appPage = Math.Max(0, _appPage - 1);
             else if (id == 41) _appPage = Math.Min(_appPageCount - 1, _appPage + 1);
-            else if (id == 50 || id == 51) { _appsByWindow = id == 51; if (id == 50) _onlyUnclassified = false; _appPage = 0; _appDetail = null; }
-            else if (id == 63) { _onlyUnclassified = !_onlyUnclassified; if (_onlyUnclassified) { _appsByWindow = true; _appCategory = -1; } _appPage = 0; _comparePicked.Clear(); _appDetail = null; }
+            else if (id == 50 || id == 51) { _appsByWindow = id == 51; _appPage = 0; _appDetail = null; }
+            // 待标注只筛数据,不改粒度:先筛未分类窗口,再按当前粒度汇总。
+            else if (id == 63) { _onlyUnclassified = !_onlyUnclassified; if (_onlyUnclassified) _appCategory = -1; _appPage = 0; _comparePicked.Clear(); _appDetail = null; }
             else if (id >= 60 && id <= 62) { _appDays = id == 60 ? 1 : id == 61 ? 7 : 90; _appPage = 0; _comparePicked.Clear(); _appDetail = null; }
         }
 
@@ -281,10 +282,9 @@ namespace KeyMouseStats
             AppChip(g, 51, Cx + Cw - 90, 98, 90, "按窗口", _appsByWindow);
 
             long[] categoryKeys;
+            int pending;
             Dictionary<string, long[]> keyGroups = _appKeyGroups ? AppKeyGroupsForRange() : null;
-            List<AppActivity.Row> rows = AppActivity.Aggregate(AppRangeDays(), _appsByWindow, out categoryKeys);
-            int pending = 0;
-            foreach (AppActivity.Row row in rows) if (!row.Legacy && row.Category == 4) pending++;
+            List<AppActivity.Row> rows = AppActivity.Aggregate(AppRangeDays(), _appsByWindow, _onlyUnclassified, out categoryKeys, out pending);
             long totalKeys = 0;
             foreach (long value in categoryKeys) totalKeys += value;
             int[] percentTenths = AppCategoryPercentTenths(categoryKeys, totalKeys);
@@ -293,8 +293,7 @@ namespace KeyMouseStats
             foreach (int i in AppCategoryOrder) if (categoryKeys[i] > 0) visible.Add(i);
             if (visible.Count == 0) foreach (int i in AppCategoryOrder) visible.Add(i);
             if (_appCategory >= 0 && !visible.Contains(_appCategory)) _appCategory = -1;
-            if (_onlyUnclassified) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != 4; });
-            else if (_appCategory >= 0) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != _appCategory; });
+            if (_appCategory >= 0) rows.RemoveAll(delegate(AppActivity.Row row) { return row.Legacy || row.Category != _appCategory; });
             bool compact = (Cw - (visible.Count - 1) * 12) / visible.Count < 130f;
             float gap = compact ? 6f : 12f;
             float width = (Cw - (visible.Count - 1) * gap) / visible.Count;
@@ -345,7 +344,8 @@ namespace KeyMouseStats
                 AppChip(g, viewIds[i], Cx + 286 + i * 70, 238, 64, views[i], _appView == i);
             if (_appView == 0)
                 AppChip(g, 65, Cx + 286 + views.Length * 70, 238, 80, "键位构成", _appKeyGroups);
-            AppChip(g, 63, Cx + Cw - 106, 238, 106, "待标注 " + pending, _onlyUnclassified, pending > 0);
+            // 分类单元是窗口,所以这颗胶囊报窗口数,按应用粒度下会和列表行数对不上。
+            AppChip(g, 63, Cx + Cw - 112, 238, 112, "待标注窗口 " + pending, _onlyUnclassified, pending > 0);
 
             if (_appView == 1) { PaintAppsApm(g, rows); return; }
             if (_appView == 2) { PaintAppsShare(g, rows); return; }

@@ -73,7 +73,7 @@ internal static class HanziWallRender
     }
     private static void Render(Dashboard form, string output, string name, Size size, float scale)
     {
-        Set(form, "_s", scale); form.ClientSize = size; Call(form, "ClearHoverCache");
+        form.ClientSize = size; Set(form, "_s", scale); Call(form, "ClearHoverCache");
         using (Bitmap bitmap = new Bitmap(size.Width, size.Height))
         using (Graphics g = Graphics.FromImage(bitmap))
         {

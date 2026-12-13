@@ -174,7 +174,7 @@ internal static class RenderDashboard
         using (Dashboard form = new Dashboard())
         {
             typeof(Dashboard).GetMethod("OnLoad", Private).Invoke(form, new object[] { EventArgs.Empty });
-            Set(form, "_s", 1f);
+            Set(form, "_dpiScale", 1f);
             form.ClientSize = new Size(1072, 724);
             string[] names = { "overview", "trend", "hours", "keys", "apps", null, "text", "day", "heat" };
             foreach (object page in NavigationOrder)
@@ -184,6 +184,15 @@ internal static class RenderDashboard
                 string name = names[Convert.ToInt32(page)];
                 Render(form, name, 1f);
                 Render(form, name + "-150", 1.5f);
+            }
+            // 界面随窗口放大后,标准渲染的 100% 与 150% 仍是同一个逻辑尺寸;
+            // 真正的"卡片变高"只在窄高窗口与 2K 上出现,这两档必须单独覆盖。
+            foreach (object page in NavigationOrder)
+            {
+                typeof(Dashboard).GetField("_tab", Private).SetValue(form, page);
+                string name = names[Convert.ToInt32(page)];
+                Render(form, name + "-tall", 1f, 1200, 1000);
+                Render(form, name + "-2k", 1f, 2560, 1440);
             }
             // Exercise translated chip hit targets after multiple paints.
             FieldInfo tabField = typeof(Dashboard).GetField("_tab", Private);
@@ -437,8 +446,15 @@ internal static class RenderDashboard
             tabField.SetValue(form, Enum.ToObject(tabField.FieldType, 4));
             Set(form, "_onlyUnclassified", true); Set(form, "_appsByWindow", true);
             Render(form, "apps-pending-empty", 1f);
+            // 把 Code.exe 的一个窗口标成未分类:同一进程跨用途时,按应用粒度的待标注应当只留下未分类那部分。
+            AppUsage pendingWindow = new AppUsage { ProcessPath = @"C:\Apps\Code.exe", Title = "README.md — 项目说明" };
+            AppActivity.Rules[AppActivity.WindowRuleKey(pendingWindow)] = 4;
+            Render(form, "apps-pending-by-window", 1f);
+            Set(form, "_appsByWindow", false);
+            Render(form, "apps-pending-by-app", 1f);
+            AppActivity.Rules.Remove(AppActivity.WindowRuleKey(pendingWindow));
             Set(form, "_onlyUnclassified", false); Set(form, "_appsByWindow", false);
-            Set(form, "_s", 1f);
+            Set(form, "_dpiScale", 1f);
             ClickTab(form, 2);
             if (Convert.ToInt32(tabField.GetValue(form)) != 2) throw new Exception("Time insight navigation failed");
             typeof(Dashboard).GetMethod("ApplyChip", Private).Invoke(form, new object[] { Dashboard.RhythmViewChipBase + Dashboard.RhythmViewCalendar });
@@ -617,7 +633,7 @@ internal static class RenderDashboard
                 new object[] { new FormClosedEventArgs(CloseReason.None) });
         }
         Console.WriteLine("Rendered " + NavigationOrder.Length + " navigation pages across " + ArtTheme.All.Length
-            + " themes at 100% and 150%; theme assets, settled footers, empty states and interaction checks passed.");
+            + " themes at 100% and 150%, plus 1200x1000 and 2560x1440 at 100%; theme assets, settled footers, empty states and interaction checks passed.");
     }
     /// <summary>把某个 chip 置为按下态:坐标从当前帧的 _chips / _chipIds 反查,不硬编码像素。</summary>
     private static void PressChip(Dashboard form, int id)
@@ -697,16 +713,23 @@ internal static class RenderDashboard
 
     private static void Render(Dashboard form, string name, float scale)
     {
+        Render(form, name, scale, 1072, 724);
+    }
+
+    private static void Render(Dashboard form, string name, float scale, int logicalWidth, int logicalHeight)
+    {
         WaitTheme(form);
         int page = Convert.ToInt32(typeof(Dashboard).GetField("_tab", Private).GetValue(form));
         if (page == 6) form.PrepareTextPage();
         else if (page == 7) form.PrepareDayPage();
         // Model the settled UI without sleeping 2.5 seconds after every status-producing action.
         Set(form, "_statusUntil", DateTime.MinValue);
-        Size client = new Size((int)(1072 * scale), (int)(724 * scale));
+        Size client = new Size((int)(logicalWidth * scale), (int)(logicalHeight * scale));
         form.ClientSize = client;
         client = form.ClientSize;
-        Set(form, "_s", scale);
+        // 缩放由产品自己从 DPI 比例与窗口尺寸推导,渲染器只给 DPI 输入。
+        Set(form, "_dpiScale", scale);
+        typeof(Dashboard).GetMethod("SyncScaleToWindow", Private).Invoke(form, null);
         using (Bitmap bitmap = new Bitmap(client.Width, client.Height))
         using (Graphics graphics = Graphics.FromImage(bitmap))
         {

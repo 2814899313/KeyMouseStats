@@ -27,7 +27,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-release.ps1 -P
 
 ## 正式发布
 
-1. 在 `Version.cs` 确定 `Version` 与 `FileVersion`；后者必须为前者加 `.0`。
+1. 在 `src/V3/App/Version.cs` 确定 `Version` 与 `FileVersion`；后者必须为前者加 `.0`。
 2. 把所有待交付改动合并成 Changelog 的一节，格式为 `## [3.7.2](https://github.com/2814899313/KeyMouseStats/releases/tag/v3.7.2) · YYYY-MM-DD`。顶部可保留空的「未发布」，不保留本版的待发布文案。
 3. 整理 `docs/releases/v3.7.2.md`，写明升级方式、限制与实际验证。更新版本索引，把本次发布和所含源码阶段记录对应起来；核对日期使用 UTC。
 4. 运行 `tools/prepare-release.ps1 -Tag v3.7.2`，再按 [V3 验收指南](planning/v3-release-acceptance.md) 完成构建、逻辑检查与所需人工验收。

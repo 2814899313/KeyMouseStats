@@ -15,16 +15,12 @@ if not exist "%CSC%" (
 set "WORK=%TEMP%\kms_time_insight_clean"
 if exist "%WORK%" rmdir /s /q "%WORK%"
 mkdir "%WORK%"
-> "%WORK%\sources.rsp" (
-    for %%F in (*.cs) do echo "%%F"
-    echo "tests\TimeInsightPhase1Render.cs"
-)
 call build-clean.bat --verify
 if errorlevel 1 goto fail
 "%CSC%" /nologo /target:exe /platform:anycpu /optimize+ /warn:4 /warnaserror+ ^
     /define:CLEAN_EDITION /main:TimeInsightPhase1Render ^
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
-    /out:"%WORK%\TimeInsightCleanRender.exe" @"%WORK%\sources.rsp"
+    /out:"%WORK%\TimeInsightCleanRender.exe" @"tools\build\v3-sources.rsp" "tests\TimeInsightPhase1Render.cs"
 if errorlevel 1 goto fail
 set "TIME_INSIGHT_PREVIEW_DIR=%CD%\artifacts\time-insight-phase1"
 set "TIME_INSIGHT_PHASE=clean"

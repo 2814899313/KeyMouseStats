@@ -632,6 +632,8 @@ namespace KeyMouseStats
 
         private float _s = 1f;
         private float _dpiScale = 1f;
+        /// <summary>窗口比基准版式大时把界面一起放大的上限,防止 4K 低 DPI 屏变成"老年机"。</summary>
+        private const float WindowScaleCap = 1.5f;
         /// <summary>上一次「已请求重绘」的悬停签名(3.0 鼠标去抖)。</summary>
         private int _hoverSignature = -1;
         private bool _fittingScreen;
@@ -1001,7 +1003,32 @@ namespace KeyMouseStats
                 if (screen != null) work = screen.WorkingArea.Size;
             }
             catch { }
-            try { MinimumSize = LayoutFrame.MinClientSize(_s, work); } catch { }
+            try { MinimumSize = LayoutFrame.MinClientSize(_dpiScale, work); } catch { }
+        }
+
+        /// <summary>
+        /// 有效绘制倍率 = max(DPI 比例, min(窗口宽/1072, 窗口高/724, 上限))。
+        /// 取宽高较小者,画布就永远不会小于基准版式;窗口尺寸只参与放大,最小尺寸仍按
+        /// DPI 比例算,否则窗口越大最小尺寸越大,用户再也缩不回去。
+        /// </summary>
+        private float WindowScale()
+        {
+            float dpi = LayoutFrame.Sanitize(_dpiScale);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return dpi;
+            float bySize = Math.Min(ClientSize.Width / (float)LayoutFrame.BaseW,
+                ClientSize.Height / (float)LayoutFrame.BaseH);
+            return LayoutFrame.Clamp(Math.Max(dpi, Math.Min(bySize, WindowScaleCap)), 1f, 4f);
+        }
+
+        /// <summary>窗口尺寸变化后重新推导有效倍率;缓存失效与重绘仍由调用方负责。</summary>
+        private void SyncScaleToWindow()
+        {
+            float next = WindowScale();
+            if (Math.Abs(next - _s) <= 0.001f) return;
+            _s = next;
+            if (_keyboardPlate != null) { _keyboardPlate.Dispose(); _keyboardPlate = null; }
+            _keyboardPlateStamp = null;
+            _sceneCacheValid = false;
         }
 
         /// <summary>
@@ -1012,10 +1039,9 @@ namespace KeyMouseStats
         private void ApplyScale(float next, bool rescaleBounds)
         {
             float clamped = LayoutFrame.Clamp(next, 1f, 4f);
-            float previous = LayoutFrame.Sanitize(_s);
+            float previous = LayoutFrame.Sanitize(_dpiScale);
             bool changed = Math.Abs(clamped - previous) > 0.001f;
             _dpiScale = clamped;
-            _s = clamped;
             UpdateMinSize();
             if (changed)
             {
@@ -1045,6 +1071,7 @@ namespace KeyMouseStats
                     catch { }
                 }
             }
+            SyncScaleToWindow();
             ApplyWindowRegion();
             RequestCustomComposite();
             _sceneCacheValid = false;
@@ -1054,12 +1081,12 @@ namespace KeyMouseStats
         }
 
         /// <summary>
-        /// 按窗口「现在真正所在的显示器」采样 DPI;与 _s 不一致时立刻同步。
+        /// 按窗口「现在真正所在的显示器」采样 DPI;与 _dpiScale 不一致时立刻同步。
         /// 覆盖系统不补发 WM_DPICHANGED 的路径:程序自己跨屏摆位、拖动结束、首次显示。
         /// </summary>
         private void SyncDpiToCurrentScreen(bool rescaleBounds)
         {
-            float next = _s;
+            float next = _dpiScale;
             try
             {
                 uint dpi = GetDpiForWindow(Handle);
@@ -1070,9 +1097,9 @@ namespace KeyMouseStats
                 Screen screen = Screen.FromControl(this);
                 if (screen != null) next = ReadScreenScale(screen.WorkingArea);
             }
-            if (next <= 0f || float.IsNaN(next)) next = _s;
+            if (next <= 0f || float.IsNaN(next)) next = _dpiScale;
             // A drag with no DPI change should not rebuild fonts, Region or the scene.
-            if (Math.Abs(next - _s) > 0.001f) ApplyScale(next, rescaleBounds);
+            if (Math.Abs(next - _dpiScale) > 0.001f) ApplyScale(next, rescaleBounds);
             try { _lastScreen = Screen.FromControl(this); } catch { }
         }
 
@@ -1178,13 +1205,14 @@ namespace KeyMouseStats
             Rectangle work = screen.WorkingArea;
             if (work.Width < 200 || work.Height < 200) return;
             _lastScreen = screen;
-            Size min = LayoutFrame.MinClientSize(_s, work.Size);
+            Size min = LayoutFrame.MinClientSize(_dpiScale, work.Size);
             if (MinimumSize != min) MinimumSize = min;
-            if (_maximized) return;
+            if (_maximized) { SyncScaleToWindow(); return; }
             if (Width < min.Width || Height < min.Height)
             {
                 _fittingScreen = true;
                 try { ClientSize = min; } catch { } finally { _fittingScreen = false; }
+                SyncScaleToWindow();
                 return;
             }
             // 从 4K/2K 屏换到小屏后,窗口可能比新工作区还大;先夹尺寸,再夹位置。
@@ -1213,6 +1241,7 @@ namespace KeyMouseStats
                 finally { _fittingScreen = false; }
                 ApplyWindowRegion();
             }
+            SyncScaleToWindow();
         }
 
         private void ApplyWindowRegion()
@@ -1639,7 +1668,7 @@ namespace KeyMouseStats
             _fittingScreen = true;
             try
             {
-                float previous = LayoutFrame.Sanitize(_s);
+                float previous = LayoutFrame.Sanitize(_dpiScale);
                 float next = LayoutFrame.Clamp(LayoutFrame.Sanitize(scale), 1f, 4f);
                 Rectangle restore = _maximized ? _restoreBounds
                     : WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
@@ -1650,7 +1679,7 @@ namespace KeyMouseStats
                 Size size = LayoutFrame.FitClientSize(
                     (int)Math.Round(Math.Max(0, width) * next),
                     (int)Math.Round(Math.Max(0, height) * next), next, work.Size);
-                _dpiScale = _s = next;
+                _dpiScale = next;
                 StartPosition = FormStartPosition.Manual;
                 // V3 是无边框工作区最大化(_maximized + Bounds),保持原语义且不触发
                 // ShowWindow(SW_MAXIMIZE) 动画。最小化恢复也必须先在隐藏状态归一化。
@@ -1666,6 +1695,7 @@ namespace KeyMouseStats
                 // 句柄在最终显示器/像素边界上创建,仍不可见;不等首个 WM_PAINT 才布局。
                 if (!IsHandleCreated) CreateHandle();
                 _hasWindowPlacement = true;
+                SyncScaleToWindow();
                 RebuildFonts();
                 ApplyWindowRegion();
                 LayoutHealthHosts();
@@ -1730,6 +1760,7 @@ namespace KeyMouseStats
             }
             catch { }
             finally { _fittingScreen = false; }
+            SyncScaleToWindow();
             ApplyWindowRegion();
             RebuildSceneCacheSynchronously();
             PersistWindowLayout();
@@ -1743,7 +1774,7 @@ namespace KeyMouseStats
             {
                 if (!_maximized && ClientSize.Width > 0 && ClientSize.Height > 0)
                 {
-                    float s = LayoutFrame.Sanitize(_s);
+                    float s = LayoutFrame.Sanitize(_dpiScale);
                     Store.WindowW = (int)Math.Round(ClientSize.Width / s);
                     Store.WindowH = (int)Math.Round(ClientSize.Height / s);
                 }
@@ -1874,7 +1905,7 @@ namespace KeyMouseStats
         {
             // 显示准备持有最终工作区,搬屏过程的建议矩形不能覆盖它。
             if (_preparingShow) { m.Result = IntPtr.Zero; return; }
-            float next = _s;
+            float next = _dpiScale;
             try
             {
                 int dpi = (int)(m.WParam.ToInt64() & 0xFFFF);
@@ -1902,7 +1933,7 @@ namespace KeyMouseStats
                 // 此批处理中只置脏,不会夹回旧工作区或重建中间尺寸的位图。
                 MinimumSize = Size.Empty;
                 float scale = LayoutFrame.Clamp(next, 1f, 4f);
-                _dpiScale = _s = scale;
+                _dpiScale = scale;
                 RebuildFonts();
                 // Form.Bounds on a native maximized window can update only RestoreBounds.
                 // SetWindowPos applies the system's physical RECT to the current HWND too.
@@ -1913,6 +1944,7 @@ namespace KeyMouseStats
                 _lastScreen = screen;
                 Size minimum = LayoutFrame.MinClientSize(scale, screen == null ? suggested.Size : screen.WorkingArea.Size);
                 MinimumSize = new Size(Math.Min(minimum.Width, suggested.Width), Math.Min(minimum.Height, suggested.Height));
+                SyncScaleToWindow();
             }
             finally
             {
@@ -2055,6 +2087,7 @@ namespace KeyMouseStats
             if (_keyboardPlate != null) { _keyboardPlate.Dispose(); _keyboardPlate = null; }
             _keyboardPlateStamp = null;
             if (_fittingScreen) return;
+            SyncScaleToWindow();
             ApplyWindowRegion();
             if (!_inSizeMove && _hasWindowPlacement) PersistWindowLayout();
             RequestCustomComposite();
@@ -4194,8 +4227,8 @@ namespace KeyMouseStats
             }
             else
             {
-                PaintDistributionPeriodChips(g, Cx, cardY, cardH);
-                if (_overviewKeyboard) PaintKeyboardDistribution(g, Cx, cardY, cardH);
+                PaintDistributionPeriodChips(g, Cx, cardY, cardH, ovLeft);
+                if (_overviewKeyboard) PaintKeyboardDistribution(g, Cx, cardY, cardH, ovLeft);
                 else PaintInputDistribution(g, Cx, cardY, ovLeft, cardH);
             }
 
@@ -4442,13 +4475,13 @@ namespace KeyMouseStats
         }
 
         /// <summary>今日 / 近7天 / 近30天 / 本周 / 本月 / 全部。鼠标与键盘两种模式共用同一个时间维度。</summary>
-        private void PaintDistributionPeriodChips(Graphics g, float x, float y, float cardH)
+        private void PaintDistributionPeriodChips(Graphics g, float x, float y, float cardH, float cardW)
         {
             const float chipH = 28f;
             int count = StatsTimeRangeResolver.PrimaryOrder.Length;
             // 胶囊列与环共用一个垂直中心:卡片一高,列就跟着呼吸并居中,
             // 不会像旧版那样固定 31px 步进、卡片一长就半截断在中间。
-            RectangleF ring = DistributionRingRect(x, y, cardH);
+            RectangleF ring = DistributionRingRect(x, y, cardH, cardW);
             float step = Math.Max(31f, Math.Min(46f, (ring.Height - chipH) / (count - 1)));
             float top = ring.Y + ring.Height / 2f - (step * (count - 1) + chipH) / 2f;
             for (int i = 0; i < count; i++)
@@ -4591,21 +4624,31 @@ namespace KeyMouseStats
         /// <summary>
         /// 分布卡长高后的环几何。基准 234 高时与旧几何逐像素一致;多出来的高度
         /// 让环等比放大并下移居中,不再「卡片 470 高、环 176、下面一大片黑」。
+        /// 环右边是固定宽度的图例列,卡片没变宽时环不许长大 —— 否则图例被挤出卡片。
         /// </summary>
-        internal static RectangleF DistributionRingRect(float x, float y, float cardH)
+        internal static RectangleF DistributionRingRect(float x, float y, float cardH, float cardW)
         {
             float extra = Math.Max(0f, cardH - 234f);
+            float leftOffset = Math.Min(28f, extra * 0.12f);
             float size = 176f + Math.Min(130f, extra * 0.55f);
-            float left = x + 82f + Math.Min(28f, extra * 0.12f);
+            float room = cardW - 10f - 20f - 17f - DistributionLegendMinWidth - 82f;
+            if (leftOffset + size > room)
+            {
+                // 先把环收回基准大小,还放不下再让左沿往回挪。
+                size = Math.Max(176f, room - leftOffset);
+                if (leftOffset + size > room) leftOffset = Math.Max(0f, room - size);
+            }
             float top = y + 49f + Math.Max(0f, (extra - (size - 176f)) * 0.35f);
-            return new RectangleF(left, top, size, size);
+            return new RectangleF(x + 82f + leftOffset, top, size, size);
         }
 
-        /// <summary>环笔宽随环半径同步放大,避免 2K 下细线套大环。</summary>
-        internal static float DistributionRingStrokeFor(float cardH)
+        /// <summary>图例列在基准卡片宽度下分到的宽度;环放大时必须给它留出同样多的空间。</summary>
+        private const float DistributionLegendMinWidth = 98f;
+
+        /// <summary>环笔宽随环直径同步放大,避免 2K 下细线套大环、窄卡下粗线套小环。</summary>
+        internal static float DistributionRingStrokeFor(float ringSize)
         {
-            float extra = Math.Max(0f, cardH - 234f);
-            return DistributionRingStroke + Math.Min(10f, extra * 0.04f);
+            return DistributionRingStroke * ringSize / 176f;
         }
 
         /// <summary>分布环的笔宽。两种模式一致,切模式时环不换粗细。</summary>
@@ -4617,8 +4660,8 @@ namespace KeyMouseStats
             long clicks, wheel, keys, left, right, middle, extra;
             InputPeriodValues(out clicks, out wheel, out keys);
             MousePeriodValues(out left, out right, out middle, out extra);
-            RectangleF ring = DistributionRingRect(x, y, cardH);
-            float stroke = DistributionRingStrokeFor(cardH);
+            RectangleF ring = DistributionRingRect(x, y, cardH, cardW);
+            float stroke = DistributionRingStrokeFor(ring.Width);
             PaintDonut(g, ring.X + ring.Width / 2f, ring.Y + ring.Height / 2f, ring.Width / 2f, stroke,
                 new long[] { clicks, wheel, keys }, InputSliceNames);
             // 图例与键盘模式同一列起点(环右沿 + 20),两种模式的版式才对得上。
@@ -4849,7 +4892,7 @@ namespace KeyMouseStats
             if (hover != _distributionHoverSlice)
                 _distributionHoverSlice = hover;
         }
-        private void PaintKeyboardDistribution(Graphics g,float x,float y,float cardH)
+        private void PaintKeyboardDistribution(Graphics g,float x,float y,float cardH,float cardW)
         {
             DateTime today = DateTime.Today;
             DateTime start = DistributionStart(today, _distributionPeriod);
@@ -4891,8 +4934,8 @@ namespace KeyMouseStats
             colors[_distributionTop] = Csub;   // 「其他」始终是中性灰,不参与身份色
 
             // 环外接矩形与笔宽走统一常量:两种模式共用一个环,切模式时不位移也不换粗细。
-            RectangleF ring = DistributionRingRect(x, y, cardH);
-            float stroke = DistributionRingStrokeFor(cardH);
+            RectangleF ring = DistributionRingRect(x, y, cardH, cardW);
+            float stroke = DistributionRingStrokeFor(ring.Width);
             float ringScale = ring.Width / 176f;
             float cx = ring.X + ring.Width / 2f, cy = ring.Y + ring.Height / 2f;
             _distributionRing = ring;

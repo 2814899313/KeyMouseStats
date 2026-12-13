@@ -161,8 +161,10 @@ try {
         }
     }
     Assert-NoReparsePoint $OutputDirectory
-    foreach ($required in @('build.bat', 'build-clean.bat', 'test.bat', 'KeyMouseWidget.cs',
-        'NativeBoot.cs', 'RimeLog.cs', 'assets', 'tests\PersistenceGuardTests.cs', 'tests\TestProcessRunner.cs',
+    foreach ($required in @('build.bat', 'build-clean.bat', 'test.bat', 'src\V3\App\KeyMouseWidget.cs',
+        'src\V3\Storage\NativeBoot.cs', 'src\V3\Storage\RimeLog.cs', 'src\V3\App\app.manifest',
+        'tools\build\v3-sources.rsp', 'tools\build\v3-resources.rsp',
+        'assets', 'tests\PersistenceGuardTests.cs', 'tests\TestProcessRunner.cs',
         'docs\planning\v3-real-environment-record.md')) {
         if (-not (Test-Path -LiteralPath (Join-Path $root $required))) { throw "Missing source input: $required" }
     }
@@ -210,12 +212,14 @@ try {
         finally { $ErrorActionPreference = $previousPreference }
     }
 
-    # Whitelist source/build inputs and repository assets, not EXEs, src/, user
+    # Whitelist V3 source/build inputs and repository assets, not EXEs, V4, user
     # archives, previews, fixture caches or existing artifacts. Copy working files,
     # including uncommitted edits, rather than silently testing a clean Git revision.
-    $inputs = @(Get-ChildItem -LiteralPath $root -File | Where-Object {
-        $_.Extension -in @('.cs', '.bat', '.rsp', '.manifest')
+    $inputs = @(Get-ChildItem -LiteralPath $root -File -Filter '*.bat')
+    $inputs += @(Get-ChildItem -LiteralPath (Join-Path $root 'src\V3') -Recurse -File | Where-Object {
+        $_.Extension -in @('.cs', '.manifest')
     })
+    $inputs += @(Get-ChildItem -LiteralPath (Join-Path $root 'tools\build') -File -Filter '*.rsp')
     $assetRoot = Join-Path $root 'assets'
     Assert-NoReparsePoint $assetRoot
     $assetItems = @(Get-ChildItem -LiteralPath $assetRoot -Recurse -Force)
@@ -300,7 +304,7 @@ try {
     # (including PersistenceGuardTests' expected default). _redirected stays false.
     # Production builds above use unmodified source. No repository C# is written.
     $folderPattern = 'Environment\.GetFolderPath\(\s*Environment\.SpecialFolder\.(ApplicationData|LocalApplicationData|Desktop|DesktopDirectory)\s*\)'
-    $patches = @(foreach ($sourceFile in @(Get-ChildItem -LiteralPath $work -File -Filter '*.cs') +
+    $patches = @(foreach ($sourceFile in @(Get-ChildItem -LiteralPath (Join-Path $work 'src\V3') -Recurse -File -Filter '*.cs') +
         @(Get-ChildItem -LiteralPath (Join-Path $work 'tests') -File -Filter '*.cs')) {
         $text = [IO.File]::ReadAllText($sourceFile.FullName)
         $matchCount = [regex]::Matches($text, $folderPattern).Count
@@ -320,7 +324,8 @@ try {
             sha256 = (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256).Hash
         }
     })
-    foreach ($critical in @('KeyMouseWidget.cs', 'NativeBoot.cs', 'RimeLog.cs', 'tests\PersistenceGuardTests.cs')) {
+    foreach ($critical in @('src\V3\App\KeyMouseWidget.cs', 'src\V3\Storage\NativeBoot.cs',
+        'src\V3\Storage\RimeLog.cs', 'tests\PersistenceGuardTests.cs')) {
         if ($critical -notin @($patches | ForEach-Object { $_.path })) {
             throw "Isolation lookup changed in $critical; refusing to run tests. Review the preflight isolation rule."
         }

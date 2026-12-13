@@ -3,7 +3,7 @@
 Validate V3 release metadata and compose the GitHub release body from CHANGELOG.md.
 .DESCRIPTION
 Preview accepts the Unreleased section. A real release requires a dated version
-section, matching Version.cs constants, and docs/releases/<tag>.md.
+section, matching src/V3/App/Version.cs constants, and docs/releases/<tag>.md.
 This script writes one Markdown file and never contacts GitHub or builds binaries.
 #>
 [CmdletBinding()]
@@ -18,7 +18,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$versionSource = Get-Content -LiteralPath (Join-Path $root 'Version.cs') -Raw -Encoding UTF8
+$versionPath = Join-Path $root 'src\V3\App\Version.cs'
+$versionSource = Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8
 
 function Read-VersionConstant([string]$Name) {
     $found = [regex]::Matches($versionSource, 'public\s+const\s+string\s+' + $Name + '\s*=\s*"([^"]+)"\s*;')
@@ -138,7 +139,7 @@ $summary
 
 if (-not [IO.Path]::IsPathRooted($OutputPath)) { $OutputPath = Join-Path $root $OutputPath }
 $OutputPath = [IO.Path]::GetFullPath($OutputPath)
-foreach ($sourcePath in @((Join-Path $root 'Version.cs'), (Join-Path $root 'CHANGELOG.md'), $notePath)) {
+foreach ($sourcePath in @($versionPath, (Join-Path $root 'CHANGELOG.md'), $notePath)) {
     if ($OutputPath.Equals($sourcePath, [StringComparison]::OrdinalIgnoreCase)) { throw 'OutputPath cannot overwrite release metadata.' }
 }
 [IO.Directory]::CreateDirectory((Split-Path -Parent $OutputPath)) | Out-Null

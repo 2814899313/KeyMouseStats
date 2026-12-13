@@ -1,6 +1,6 @@
 # V3 发布前 preflight 与真实环境验收
 
-适用范围：根目录 WinForms V3。新入口把构建、逻辑测试、可选离屏渲染/基准和真实桌面记录放进同一个独立运行目录。脚本不会启动产品 EXE、采集真实输入或运行长测，退出 0 只表示本次请求的自动步骤完成，不表示可发布。
+适用范围：`src/V3/` 中的 WinForms V3。新入口把构建、逻辑测试、可选离屏渲染/基准和真实桌面记录放进同一个独立运行目录。脚本不会启动产品 EXE、采集真实输入或运行长测，退出 0 只表示本次请求的自动步骤完成，不表示可发布。
 
 ## 运行
 
@@ -33,7 +33,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\v3-preflight.ps1 -Outp
 | 基准（显式开关） | 用现有测试核心分别编译、执行 `ThemePerf`、`PerfBaselineBench`，再执行 `PerfBaselineBench --fullscreen` | 每个进程退出码为 0，信息性数据供比较；不自动判性能预算通过 |
 | 人工记录 | `manual-record.md` 与 `manual-checks.csv` | 初始全部 `NOT RUN`，人工填写，有证据才可改状态 |
 
-仅复制根目录 `.cs/.bat/.rsp/.manifest`、`tests/*.cs` 与 `assets/`；不复制 `src/`、历史输出、预览、DB、用户统计目录或真实 Rime 日志。构建与测试都在副本内，不替换仓库 EXE，不停止驻留进程。源码及资源 SHA-256 记入 `source-manifest.csv`。
+仅复制根目录 `.bat`、`src/V3/` 下的 `.cs/.manifest`、`tools/build/*.rsp`、`tests/*.cs` 与 `assets/`，保留相对目录；不复制 V4 的 `src/Kms.*`、历史输出、预览、DB、用户统计目录或真实 Rime 日志。构建与测试都在副本内，不替换仓库 EXE，不停止驻留进程。源码及资源 SHA-256 记入 `source-manifest.csv`。
 
 **原样构建的两个 EXE 只用于构建/程序集检查，绝不由 preflight 启动。** 构建后仅对测试副本中 `Environment.GetFolderPath` 的 ApplicationData、LocalApplicationData、Desktop/DesktopDirectory 查找改成该次 TEMP 下的伪用户目录，产品源码工作区不变。持久化护栏测试中的预期目录同步使用这条替换规则，`_redirected`、armed 和保存流程不变，仍检查未授权写入是否被阻止。缺少 Store、NativeBoot、Rime 或护栏测试的已知路径匹配即拒绝继续。
 

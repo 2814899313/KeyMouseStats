@@ -15,7 +15,7 @@
 
 ## 版本号
 
-版本号只有一个来源：`Version.cs` 里的 `BuildInfo.Version` 与 `BuildInfo.FileVersion`。日常提交把用户可见的改动追加到 `CHANGELOG.md` 的「未发布」部分，准备正式发布时再确定版本号。
+版本号只有一个来源：`src/V3/App/Version.cs` 里的 `BuildInfo.Version` 与 `BuildInfo.FileVersion`。日常提交把用户可见的改动追加到 `CHANGELOG.md` 的「未发布」部分，准备正式发布时再确定版本号。
 
 | 改动 | 升哪一位 | 例子 |
 |---|---|---|
@@ -24,6 +24,15 @@
 | 不兼容的大改 | 主版本位 | 2.x → 3.0 |
 
 `CHANGELOG.md` 记录用户可感知的摘要；`docs/releases/v<版本>.md` 保存升级限制、实现细节和验证信息。不要把每次源码提交都当成一次正式发布，历史阶段记录与下载版的对应关系见 [版本索引](docs/releases/README.md)。
+
+## 源码与构建清单
+
+V3 源码统一放在 `src/V3/`，按 `App`、`Input`、`Statistics`、`Storage`、`UI`、`Themes`、`Reports` 的主要职责归类；仍使用原来的命名空间和单程序集构建。现有文件可能包含多种职责，移动目录不代表已完成类拆分。
+
+- 完整版、清爽版、测试和清爽版渲染工具共用 `tools/build/v3-sources.rsp`，递归编译 `src/V3/*.cs`。不要把实验脚本、测试或生成文件放进此目录。
+- 完整版和测试共用 `tools/build/v3-resources.rsp`，新增内嵌资源只需在此登记一次；清爽版不读取资源清单。
+- 测试缓存检查整个 V3 源码树、构建清单与资源的路径、修改时间和大小，新增、移动或删除文件会触发重编译。
+- 构建入口继续从仓库根目录运行；版本文件位于 `src/V3/App/Version.cs`，应用 manifest 位于同目录。
 
 ## 发布
 

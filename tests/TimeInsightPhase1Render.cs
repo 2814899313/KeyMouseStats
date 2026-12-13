@@ -526,8 +526,8 @@ internal static class TimeInsightPhase1Render
 
     private static void Measure(Dashboard form, string name)
     {
-        SetField(form, "_s", 1f);
         form.ClientSize = new Size(1600, 954);
+        SetField(form, "_s", 1f);
         uint gdiBefore = GetGuiResources(Process.GetCurrentProcess().Handle, 0);
         List<double> times = new List<double>();
         for (int i = 0; i < 16; i++)

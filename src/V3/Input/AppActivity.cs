@@ -862,7 +862,20 @@ namespace KeyMouseStats
 
         public static List<Row> Aggregate(IEnumerable<DayRecord> days, bool byWindow, out long[] categoryKeys)
         {
+            int ignored;
+            return Aggregate(days, byWindow, false, out categoryKeys, out ignored);
+        }
+
+        /// <summary>
+        /// onlyUnclassified 为真时先筛掉已标注的窗口再汇总，粒度仍由 byWindow 决定。
+        /// 待标注窗口数与未归因差额始终按全部窗口算，筛选不该改动这两个口径。
+        /// </summary>
+        public static List<Row> Aggregate(IEnumerable<DayRecord> days, bool byWindow, bool onlyUnclassified,
+            out long[] categoryKeys, out int unclassifiedWindows)
+        {
             categoryKeys = new long[Categories.Length];
+            unclassifiedWindows = 0;
+            HashSet<string> pendingWindowIds = new HashSet<string>(StringComparer.Ordinal);
             Dictionary<string, Row> rows = new Dictionary<string, Row>(StringComparer.Ordinal);
             long missingKeys = 0, missingClicks = 0, missingWheel = 0;
             foreach (DayRecord day in days)
@@ -870,10 +883,12 @@ namespace KeyMouseStats
                 long keys = 0, clicks = 0, wheel = 0;
                 foreach (AppUsage app in day.Apps.Values)
                 {
+                    keys += app.Keys; clicks += app.Clicks; wheel += app.Wheel;
                     Classification classification = Explain(app);
                     int category = classification.Category;
+                    if (category == 4 && pendingWindowIds.Add(app.Id)) unclassifiedWindows++;
+                    if (onlyUnclassified && category != 4) continue;
                     categoryKeys[category] += app.Keys;
-                    keys += app.Keys; clicks += app.Clicks; wheel += app.Wheel;
                     string id = byWindow ? app.Id : app.ProcessPath.ToLowerInvariant();
                     Row row;
                     if (!rows.TryGetValue(id, out row))
@@ -893,11 +908,15 @@ namespace KeyMouseStats
                 missingClicks += Math.Max(0, day.Clicks - clicks);
                 missingWheel += Math.Max(0, day.Wheel - wheel);
             }
-            if (missingKeys > 0 || missingClicks > 0 || missingWheel > 0)
-                rows[UnattributedId] = new Row { Id = UnattributedId, Name = "旧数据 / 未归因",
-                    Detail = "启用应用统计前的记录，无法追溯用途", Category = 4, Legacy = true, Source = "无法追溯", Reason = "历史记录未采集前台窗口，不能补分类",
-                    Keys = missingKeys, Clicks = missingClicks, Wheel = missingWheel };
-            categoryKeys[4] += missingKeys;
+            // 旧数据不是窗口，筛不出也标不了，筛选期间整行不出现，合计也不占未分类。
+            if (!onlyUnclassified)
+            {
+                if (missingKeys > 0 || missingClicks > 0 || missingWheel > 0)
+                    rows[UnattributedId] = new Row { Id = UnattributedId, Name = "旧数据 / 未归因",
+                        Detail = "启用应用统计前的记录，无法追溯用途", Category = 4, Legacy = true, Source = "无法追溯", Reason = "历史记录未采集前台窗口，不能补分类",
+                        Keys = missingKeys, Clicks = missingClicks, Wheel = missingWheel };
+                categoryKeys[4] += missingKeys;
+            }
             List<Row> result = new List<Row>(rows.Values);
             result.Sort(delegate(Row a, Row b)
             {
